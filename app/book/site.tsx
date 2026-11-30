@@ -10,9 +10,9 @@ type Plan={name:string;nightlyCents:number};
 type Package={id:string;name:string;nights:number;days:number;mealPlan:string;excursions:string[];excursionNames?:string[];includeTransfer:boolean;transferLabel:string;singleCents:number;doubleCents:number;tripleCents:number;childPolicy:string;roomPhoto?:string;excursionPhoto?:string;youtubeUrl?:string};
 type Promotion={id:string;name:string;detail:string;packageIds:string[];roomTypes:string[];validFrom:string;validTo:string};
 type Room360={number:string;type:string;room360Photo:string;toilet360Photo:string};
-type Quote={room360?:Room360[];today?:string;plans?:Plan[];packages?:Package[];promotions?:Promotion[];availableRooms?:number;bookingClosed?:boolean;nights?:number;estimates?:{name:string;nightlyCents:number;totalCents:number}[];error?:string};
+type Quote={packageExtras?:{id:string;extraCents:number}[];quoteKey?:string;room360?:Room360[];today?:string;plans?:Plan[];packages?:Package[];promotions?:Promotion[];availableRooms?:number;bookingClosed?:boolean;nights?:number;estimates?:{name:string;nightlyCents:number;totalCents:number}[];error?:string};
 
-const money=(cents:number)=>'$'+(Math.max(0,Number(cents)||0)/100).toFixed(0);
+const money=(cents:number)=>'$'+(Math.max(0,Number(cents)||0)/100).toFixed(cents%100===0?0:2);
 const tomorrow=(date:string,days=1)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
 
 export default function GuestBookingSite(){
@@ -44,9 +44,13 @@ export default function GuestBookingSite(){
  const pax=roomGuests.reduce((sum,r)=>sum+r.adults+r.children,0);
  const selectedPlan=quote.estimates?.find(x=>x.name===meal)||quote.plans?.find(x=>x.name===meal);
  const selectedPackage=quote.packages?.find(x=>x.id===packageId);
- const packageRatePerGuest=selectedPackage?(pax<=1?selectedPackage.singleCents:pax===2?selectedPackage.doubleCents:selectedPackage.tripleCents):0;
+ 
  const packageTotal=selectedPackage?roomGuests.reduce((sum,r)=>{const count=r.adults+r.children;return sum+(count===1?selectedPackage.singleCents:count===2?selectedPackage.doubleCents:selectedPackage.tripleCents)*count},0):0;
- const selectedTotal=selectedPackage?packageTotal:(quote.estimates?.find(x=>x.name===meal)?.totalCents||0);
+ const stayNights=(Date.parse(checkOut)-Date.parse(checkIn))/86400000;
+ const quoteKey=JSON.stringify([checkIn,checkOut,roomGuests]);
+ const packageExtra=quote.quoteKey===quoteKey?quote.packageExtras?.find(x=>x.id===packageId):undefined;
+ const packageReady=!selectedPackage||(stayNights>=selectedPackage.nights&&!!packageExtra);
+ const selectedTotal=selectedPackage?packageTotal+(packageExtra?.extraCents??0):(quote.estimates?.find(x=>x.name===meal)?.totalCents||0);
 
  useEffect(()=>{const first=roomGuests[0];setAdults(first.adults);setChildren(first.children);},[roomGuests]);
 
@@ -57,13 +61,13 @@ export default function GuestBookingSite(){
    const params=new URLSearchParams({checkIn,checkOut,adults:String(roomGuests[0].adults),children:String(roomGuests[0].children),rooms:JSON.stringify(roomGuests)});
    const r=await fetch('/api/public-booking?'+params.toString(),{cache:'no-store'});
    const d=await r.json();if(!r.ok)throw Error(d.error||'Could not check availability.');
-   setQuote(d);
+   setQuote({...d,quoteKey});
   }catch(e){setError((e as Error).message)}finally{setChecking(false)}
  }
  useEffect(()=>{if(checkIn&&checkOut){const timer=window.setTimeout(()=>void checkAvailability(),350);return()=>window.clearTimeout(timer)}},[checkIn,checkOut,roomGuests]);
 
  async function submit(e:React.FormEvent){
-  e.preventDefault();if(busy)return;if(quote.availableRooms!==undefined&&roomCount>quote.availableRooms){setError('Not enough available rooms for your request. Please select fewer rooms or other dates.');return;}setBusy(true);setError('');
+  e.preventDefault();if(busy||checking||!packageReady)return;if(quote.availableRooms!==undefined&&roomCount>quote.availableRooms){setError('Not enough available rooms for your request. Please select fewer rooms or other dates.');return;}setBusy(true);setError('');
   try{
    const r=await fetch('/api/public-booking',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     token:token.current,guest,phone,email,checkIn,checkOut,adults:roomGuests.reduce((n,r)=>n+r.adults,0),children:roomGuests.reduce((n,r)=>n+r.children,0),rooms:roomGuests,meal,packageId,notes,transportPlan:{arrival:{...transportPlan.arrival,date:checkIn},departure:{...transportPlan.departure,date:checkOut}}
@@ -190,19 +194,20 @@ export default function GuestBookingSite(){
 
     <div className="quote-box">
      <div><small>{checking?'CHECKING…':quote.bookingClosed?'BOOKINGS CLOSED':quote.availableRooms!==undefined?'LIVE AVAILABILITY':'ESTIMATED STAY'}</small><strong>{quote.nights||Math.max(0,(Date.parse(checkOut)-Date.parse(checkIn))/86400000)||0} nights · {pax} {pax===1?'guest':'guests'} · {roomCount} {roomCount===1?'room':'rooms'}</strong></div>
-     <div><small>{selectedPackage?'TOTAL PACKAGE PRICE':'ESTIMATED ACCOMMODATION'}</small><strong>{selectedTotal?money(selectedTotal):selectedPlan?money(selectedPlan.nightlyCents)+' / night':'—'}</strong>{selectedPackage&&<small>{selectedPackage.name}</small>}</div>
+     <div><small>{selectedPackage?'TOTAL PACKAGE PRICE':'ESTIMATED ACCOMMODATION'}</small><strong>{!packageReady?'—':selectedTotal?money(selectedTotal):selectedPlan?money(selectedPlan.nightlyCents)+' / night':'—'}</strong>{selectedPackage&&<small>{selectedPackage.name}</small>}</div>
     </div>
 
     {selectedPackage&&<section className="selected-package-details">
-     <div className="selected-package-head"><div><small>SELECTED PACKAGE</small><h4>{selectedPackage.name}</h4></div><strong>{money(packageTotal)} total</strong></div>
+     <div className="selected-package-head"><div><small>SELECTED PACKAGE</small><h4>{selectedPackage.name}</h4></div><strong>{packageReady?money(selectedTotal)+' total':'Checking price…'}</strong></div>
      <div className="selected-package-summary">
       <span><CalendarDays/> {selectedPackage.nights} nights / {selectedPackage.days} days</span>
-      <span><Users/> {pax} {pax===1?'guest':'guests'} × {money(packageRatePerGuest)} per person</span>
+      <span><Users/> {pax} {pax===1?'guest':'guests'} · {money(packageTotal)} base package</span>
       <span><Sparkles/> {selectedPackage.mealPlan}</span>
       {selectedPackage.includeTransfer&&<span><ShipWheel/> {selectedPackage.transferLabel||'Return airport transfer included'}</span>}
      </div>
      {!!(selectedPackage.excursionNames?.length||selectedPackage.excursions.length)&&<div className="selected-package-inclusions"><strong>Excursions included</strong><ul>{(selectedPackage.excursionNames?.length?selectedPackage.excursionNames:selectedPackage.excursions).map((name,index)=><li key={index}><CheckCircle2/>{name}</li>)}</ul></div>}
-     {selectedPackage.childPolicy&&<p className="selected-package-policy">{selectedPackage.childPolicy}</p>}
+     {stayNights<selectedPackage.nights?<p role="alert">This package requires at least {selectedPackage.nights} nights.</p>:stayNights>selectedPackage.nights&&<p>Additional {stayNights-selectedPackage.nights} nights · {selectedPackage.mealPlan}: <b>{packageExtra?money(packageExtra.extraCents):'Checking rates…'}</b></p>}
+      {selectedPackage.childPolicy&&<p className="selected-package-policy">{selectedPackage.childPolicy}</p>}
     </section>}
     <div className="form-divider"><span>Guest details</span></div>
     <label><span>Lead guest name</span><input required maxLength={100} autoComplete="name" value={guest} onChange={e=>setGuest(e.target.value)} placeholder="Full name"/></label>
@@ -245,7 +250,7 @@ export default function GuestBookingSite(){
     </div>
         <label><span>Special requests (optional)</span><textarea rows={4} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Arrival details, dietary requests, transfer help, celebration, or anything else we should know."/></label>
     {error&&<p className="form-error" role="alert">{error}</p>}
-    <button className="submit-booking" disabled={busy||checking||quote.availableRooms===0}>{busy?'Booking…':'Book Your Stay'} <ArrowRight/></button>
+    <button className="submit-booking" disabled={busy||checking||!packageReady||quote.availableRooms===0}>{busy?'Booking…':'Book Your Stay'} <ArrowRight/></button>
     <p className="privacy-note"><ShieldCheck/> Your booking goes to Nirili Villa reception. A confirmation email is sent once your room is allocated.</p>
    </form>
   </section>
