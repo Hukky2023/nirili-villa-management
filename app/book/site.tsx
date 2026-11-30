@@ -198,15 +198,15 @@ export default function GuestBookingSite(){
     </div>
 
     {selectedPackage&&<section className="selected-package-details">
-     <div className="selected-package-head"><div><small>SELECTED PACKAGE</small><h4>{selectedPackage.name}</h4></div><strong>{packageReady?money(selectedTotal)+' total':'Checking price…'}</strong></div>
+     <div className="selected-package-head"><div><small>SELECTED PACKAGE</small><h4>{selectedPackage.name}</h4></div><strong>{packageReady?money(selectedTotal)+' total':'—'}</strong></div>
      <div className="selected-package-summary">
       <span><CalendarDays/> {selectedPackage.nights} nights / {selectedPackage.days} days</span>
-      <span><Users/> {pax} {pax===1?'guest':'guests'} · {money(packageTotal)} base package</span>
+      <span><Users/> {pax} {pax===1?'guest':'guests'} · {money(packageTotal)}</span>
       <span><Sparkles/> {selectedPackage.mealPlan}</span>
       {selectedPackage.includeTransfer&&<span><ShipWheel/> {selectedPackage.transferLabel||'Return airport transfer included'}</span>}
      </div>
      {!!(selectedPackage.excursionNames?.length||selectedPackage.excursions.length)&&<div className="selected-package-inclusions"><strong>Excursions included</strong><ul>{(selectedPackage.excursionNames?.length?selectedPackage.excursionNames:selectedPackage.excursions).map((name,index)=><li key={index}><CheckCircle2/>{name}</li>)}</ul></div>}
-     {stayNights<selectedPackage.nights?<p role="alert">This package requires at least {selectedPackage.nights} nights.</p>:stayNights>selectedPackage.nights&&<p>Additional {stayNights-selectedPackage.nights} nights · {selectedPackage.mealPlan}: <b>{packageExtra?money(packageExtra.extraCents):'Checking rates…'}</b></p>}
+     {stayNights<selectedPackage.nights?<p role="alert">{selectedPackage.nights} nights / {selectedPackage.days} days</p>:stayNights>selectedPackage.nights&&<p><span>Additional charge</span> · {stayNights-selectedPackage.nights} nights · {selectedPackage.mealPlan}: <b>{packageExtra?money(packageExtra.extraCents):'—'}</b></p>}
       {selectedPackage.childPolicy&&<p className="selected-package-policy">{selectedPackage.childPolicy}</p>}
     </section>}
     <div className="form-divider"><span>Guest details</span></div>
