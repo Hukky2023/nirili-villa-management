@@ -17,6 +17,15 @@ function cleanPhone(value:any){return String(value||'').replace(/[\s()-]/g,'');}
 function safeText(value:any,max:number){return String(value||'').trim().replace(/\s+/g,' ').slice(0,max);}
 function nightsBetween(checkIn:string,checkOut:string){return (Date.parse(checkOut)-Date.parse(checkIn))/86400000;}
 
+function extraNightPrice(state:any,meal:string,rooms:{adults:number;children:number}[],checkIn:string,checkOut:string,included:number){
+ let total=0;
+ for(let i=included;i<nightsBetween(checkIn,checkOut);i++){
+  const date=new Date(Date.parse(checkIn)+i*86400000).toISOString().slice(0,10);
+  for(const room of rooms)total+=nightly(meal,room.adults+room.children,state.roomRates,date,state.roomRatePeriods||[]);
+ }
+ return total;
+}
+
 async function hotelState(){
  const row=await readOperationalRecordPrimary('hotel-stays-v1');
  if(!row?.payload)throw Error('Booking availability is temporarily unavailable.');
@@ -76,11 +85,11 @@ export async function GET(request:Request){
    .sort((a:any,b:any)=>a.number.localeCompare(b.number,undefined,{numeric:true}));
   const base={room360,today,plans:plans.map(plan=>({name:plan,nightlyCents:nightly(plan,Math.min(3,pax),state.roomRates,checkIn||today,state.roomRatePeriods||[])})),packages,promotions};
   if(!checkIn||!checkOut)return Response.json(base,{headers});
-  if(!validDate(checkIn)||!validDate(checkOut)||checkIn<today||checkOut<=checkIn||pax<1||pax>3)return Response.json({...base,error:'Choose valid stay dates and up to 3 guests per room.'},{status:400,headers});
+  if(!validDate(checkIn)||!validDate(checkOut)||checkIn<today||checkOut<=checkIn||nightsBetween(checkIn,checkOut)>365||pax<1||pax>3)return Response.json({...base,error:'Choose valid stay dates and up to 3 guests per room.'},{status:400,headers});
   const rooms=availability(state,checkIn,checkOut,0);
   const bookingClosed=rooms.length===0&&!!bookingClosureForStay(state,checkIn,checkOut);
   const nights=nightsBetween(checkIn,checkOut);
-  return Response.json({...base,availableRooms:rooms.length,bookingClosed,nights,estimates:plans.map(plan=>{const nightlyCents=nightly(plan,requestedRooms[0].adults+requestedRooms[0].children,state.roomRates,checkIn,state.roomRatePeriods||[]);const totalCents=requestedRooms.reduce((sum,room)=>sum+nightly(plan,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);return {name:plan,totalCents,nightlyCents};})},{headers});
+  return Response.json({...base,availableRooms:rooms.length,bookingClosed,nights,packageExtras:packages.map(item=>({id:item.id,extraCents:extraNightPrice(state,item.mealPlan,requestedRooms,checkIn,checkOut,item.nights)})),estimates:plans.map(plan=>{const nightlyCents=nightly(plan,requestedRooms[0].adults+requestedRooms[0].children,state.roomRates,checkIn,state.roomRatePeriods||[]);const totalCents=requestedRooms.reduce((sum,room)=>sum+nightly(plan,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);return {name:plan,totalCents,nightlyCents};})},{headers});
  }catch{return Response.json({error:'Could not check room availability. Please try again.'},{status:503,headers});}
 }
 
@@ -112,15 +121,16 @@ export async function POST(request:Request){
   for(const item of [...requestedRooms].sort((a:any,b:any)=>(b.adults+b.children)-(a.adults+a.children))){const idx=unassigned.findIndex((r:any)=>(Number(r.capacity)||3)>=item.adults+item.children);if(idx<0)return Response.json({error:'Not enough rooms can accommodate this group.'},{status:409,headers});unassigned.splice(idx,1);}
   const selectedPackage=packageId?(Array.isArray(state.propertyPackages)?state.propertyPackages:[]).find((item:any)=>String(item.id)===packageId&&item.active!==false):null;
   if(packageId&&!selectedPackage)throw Error('The selected package is no longer available. Refresh and choose again.');
-  if(selectedPackage&&Number(selectedPackage.nights)!==nights)throw Error('The selected package requires '+selectedPackage.nights+' nights. Update your stay dates.');
+  if(selectedPackage&&Number(selectedPackage.nights)>nights)throw Error('The selected package requires at least '+selectedPackage.nights+' nights. Update your stay dates.');
   if(selectedPackage&&String(selectedPackage.mealPlan||'')!==meal)throw Error('The selected package uses '+selectedPackage.mealPlan+'. Refresh and choose the package again.');
   const packagePrice=selectedPackage?requestedRooms.reduce((sum:number,room:any)=>{const people=room.adults+room.children;const rate=Number((people===1?selectedPackage.singleCents:people===2?selectedPackage.doubleCents:selectedPackage.tripleCents)??selectedPackage.cents??0);return sum+rate*people;},0):0;
   const packageRatePerGuest=selectedPackage?Math.round(packagePrice/pax):0;
-  const estimate=selectedPackage?packagePrice:requestedRooms.reduce((sum:number,room:any)=>sum+nightly(meal,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);
+  const packageExtraCents=selectedPackage?extraNightPrice(state,meal,requestedRooms,checkIn,checkOut,Number(selectedPackage.nights)):0;
+  const estimate=selectedPackage?packagePrice+packageExtraCents:requestedRooms.reduce((sum:number,room:any)=>sum+nightly(meal,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);
   const id='REQ-'+crypto.randomUUID().slice(0,8).toUpperCase(),manageToken=createBookingManageToken();
   const booking={
    id,token,manageToken,guest,whatsapp:phone,email,checkIn,checkOut,pax,adults,children,rooms:requestedRooms,roomCount:requestedRooms.length,meal,notes,transportPlan,
-   ...(selectedPackage?packageSnapshot(selectedPackage,packagePrice,packageRatePerGuest,await loadExcursionMenu()):{}),
+   ...(selectedPackage?{...packageSnapshot(selectedPackage,estimate,packageRatePerGuest,await loadExcursionMenu()),packageBaseCents:packagePrice,packageExtraCents,packageExtraNights:nights-Number(selectedPackage.nights)}:{}),
    status:'Pending',source:'Guest booking website',createdAt:new Date().toISOString(),estimate
   };
   const result:any=await submitPublicBookingRequest(booking);
