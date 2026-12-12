@@ -77,6 +77,7 @@ function fixture({ schedules = [trip()], vessels = [{ id: 'boat-1', name: 'Test 
   };
   const mocks = {
     '../../../lib/excursion-guides': guideRules,
+    '../../../lib/excursion-children': loadPure('excursion-children'),
     '../../../lib/auth': { authDb: () => db, currentUser: async () => user, hasPermission: () => allowed, sameOrigin: () => origin },
     '../../../lib/stays': { loadStays: async () => { resourceReads++; if (failResources) throw Error('Resource read failed'); return { state, revision: 1 }; } },
     '../../../lib/stay-login': { saveStayAccess: async next => { state = next; return true; } },
