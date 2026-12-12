@@ -51,7 +51,9 @@ export async function GET(request:Request){
   const children=Math.max(0,Math.min(2,Number(url.searchParams.get('children')||0)));
   const pax=adults+children;
   let requestedRooms:{adults:number;children:number}[]=[{adults,children}];
-  try{const parsed=JSON.parse(url.searchParams.get('rooms')||'null');if(Array.isArray(parsed)&&parsed.length>=1&&parsed.length<=14&&parsed.every(r=>Number.isInteger(r.adults)&&r.adults>=1&&r.adults<=3&&Number.isInteger(r.children)&&r.children>=0&&r.adults+r.children<=3))requestedRooms=parsed;}catch{}
+  if(url.searchParams.has('rooms')){
+   try{const parsed=JSON.parse(url.searchParams.get('rooms')||'');if(!Array.isArray(parsed)||parsed.length<1||parsed.length>14||!parsed.every(r=>r&&Number.isInteger(r.adults)&&r.adults>=1&&r.adults<=3&&Number.isInteger(r.children)&&r.children>=0&&r.adults+r.children<=3))throw Error('Invalid rooms');requestedRooms=parsed;}catch{return Response.json({error:'Choose 1–14 rooms, each with 1–3 guests and at least one adult.'},{status:400,headers});}
+  }
   const {state}=await hotelState();
   const excursionMenu=await loadExcursionMenu();
   const excursionNames=new Map(excursionMenu.map((item:any)=>[String(item.id),String(item.name||item.id)]));
@@ -85,7 +87,7 @@ export async function GET(request:Request){
    .sort((a:any,b:any)=>a.number.localeCompare(b.number,undefined,{numeric:true}));
   const base={room360,today,plans:plans.map(plan=>({name:plan,nightlyCents:nightly(plan,Math.min(3,pax),state.roomRates,checkIn||today,state.roomRatePeriods||[])})),packages,promotions};
   if(!checkIn||!checkOut)return Response.json(base,{headers});
-  if(!validDate(checkIn)||!validDate(checkOut)||checkIn<today||checkOut<=checkIn||nightsBetween(checkIn,checkOut)>365||pax<1||pax>3)return Response.json({...base,error:'Choose valid stay dates and up to 3 guests per room.'},{status:400,headers});
+  if(!validDate(checkIn)||!validDate(checkOut)||checkIn<today||checkOut<=checkIn||nightsBetween(checkIn,checkOut)>365||!requestedRooms.every(room=>Number.isInteger(room.adults)&&room.adults>=1&&Number.isInteger(room.children)&&room.children>=0&&room.adults+room.children<=3))return Response.json({...base,error:'Choose valid stay dates and up to 3 guests per room.'},{status:400,headers});
   const rooms=availability(state,checkIn,checkOut,0);
   const bookingClosed=rooms.length===0&&!!bookingClosureForStay(state,checkIn,checkOut);
   const nights=nightsBetween(checkIn,checkOut);
