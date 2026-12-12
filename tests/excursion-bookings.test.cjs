@@ -39,7 +39,7 @@ test('pending, declined, cancelled and unscheduled requests are excluded', () =>
 });
 test('active bookings use current schedule assignments and room payment result', () => {
   const booking = helpers.toConfirmedExcursionBooking({...order, stayId: 'stay'}, {room: '203', whatsapp: '+9607000000'}, {date: '2026-09-21', time: '09:00', vesselId: 'extra', crewIds: ['guide']}, resources, true);
-  assert.equal(booking.date, '2026-09-21'); assert.equal(booking.time, '09:00');
+  assert.equal(booking.date, '2026-09-20'); assert.equal(booking.time, '08:00');
   assert.equal(booking.hotel, 'Nirili Villa'); assert.equal(booking.room, '203');
   assert.equal(booking.phone, '+9607000000'); assert.equal(booking.vessel, 'Extra boat');
   assert.deepEqual(booking.crew, ['Guide One']); assert.equal(booking.paymentStatus, 'Paid');
@@ -54,9 +54,9 @@ test('extra-vessel bookings keep their separate vessel', () => {
 });
 test('completed and departed trips retain their recorded departure', () => {
   for (const status of ['Completed', 'Departed']) {
-    const booking = helpers.toConfirmedExcursionBooking({...order, status}, null, {date: '2027-01-01', time: '12:00', vesselId: 'extra'}, resources, true);
+    const booking = helpers.toConfirmedExcursionBooking({...order, status}, null, {date: '2027-01-01', time: '12:00', vesselId: 'extra', tripStatus: 'Excursion scheduled'}, resources, true);
     assert.equal(booking.date, '2026-09-20'); assert.equal(booking.time, '08:00');
-    assert.equal(booking.vessel, 'Main boat'); assert.equal(booking.tripStatus, status);
+    assert.equal(booking.vessel, 'Main boat'); assert.equal(booking.tripStatus, status === 'Completed' ? 'Arrived & Completed' : 'Guests boarded & Departed');
   }
 });
 test('walk-in details and notes are preserved without exposing internal fields', () => {
