@@ -51,7 +51,9 @@ export async function GET(request:Request){
   const children=Math.max(0,Math.min(2,Number(url.searchParams.get('children')||0)));
   const pax=adults+children;
   let requestedRooms:{adults:number;children:number}[]=[{adults,children}];
-  try{const parsed=JSON.parse(url.searchParams.get('rooms')||'null');if(Array.isArray(parsed)&&parsed.length>=1&&parsed.length<=14&&parsed.every(r=>Number.isInteger(r.adults)&&r.adults>=1&&r.adults<=3&&Number.isInteger(r.children)&&r.children>=0&&r.adults+r.children<=3))requestedRooms=parsed;}catch{}
+  if(url.searchParams.has('rooms')){
+   try{const parsed=JSON.parse(url.searchParams.get('rooms')||'');if(!Array.isArray(parsed)||parsed.length<1||parsed.length>14||!parsed.every(r=>r&&Number.isInteger(r.adults)&&r.adults>=1&&r.adults<=3&&Number.isInteger(r.children)&&r.children>=0&&r.adults+r.children<=3))throw Error('Invalid rooms');requestedRooms=parsed;}catch{return Response.json({error:'Choose 1–14 rooms, each with 1–3 guests and at least one adult.'},{status:400,headers});}
+  }
   const {state}=await hotelState();
   const excursionMenu=await loadExcursionMenu();
   const excursionNames=new Map(excursionMenu.map((item:any)=>[String(item.id),String(item.name||item.id)]));
