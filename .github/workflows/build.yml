@@ -70,7 +70,7 @@ jobs:
       - name: Booking closed-date regression tests
         run: node --test tests/booking-closures.test.mjs
       - name: Room availability and booking conflict regression tests
-        run: node --test tests/booking-manage.test.mjs
+        run: node --test tests/room-availability.test.mjs
       - name: Admin catalog and public excursion website regression tests
         run: node --test tests/property-catalog.test.mjs
       - name: Public subdomain navigation regression tests
