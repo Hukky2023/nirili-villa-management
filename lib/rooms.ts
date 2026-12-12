@@ -15,7 +15,7 @@ export function updateRoomInventory(state:any){
 
 /** A stay blocks a room only while it is active and its dates overlap. */
 export function stayBlocksRoomAvailability(stay:any,roomNumber:string,checkIn:string,checkOut:string,excludeStayId=''){
- return String(stay?.id||'')!==String(excludeStayId||'')
+ return (!excludeStayId||String(stay?.id||'')!==String(excludeStayId))
   &&String(stay?.room||'')===String(roomNumber)
   &&!['Checked Out','Cancelled'].includes(String(stay?.status||''))
   &&String(stay?.checkIn||'')<checkOut
