@@ -12,3 +12,12 @@ export function updateRoomInventory(state:any){
  state.rooms=numbers.map((number:string)=>({...roomDetails,status:'Available',note:'',...existing.find((room:any)=>room.number===number),number}));
  return state;
 }
+
+/** A stay blocks a room only while it is active and its dates overlap. */
+export function stayBlocksRoomAvailability(stay:any,roomNumber:string,checkIn:string,checkOut:string,excludeStayId=''){
+ return String(stay?.id||'')!==String(excludeStayId||'')
+  &&String(stay?.room||'')===String(roomNumber)
+  &&!['Checked Out','Cancelled'].includes(String(stay?.status||''))
+  &&String(stay?.checkIn||'')<checkOut
+  &&String(stay?.checkOut||'')>checkIn;
+}
