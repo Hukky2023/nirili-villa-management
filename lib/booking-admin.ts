@@ -20,7 +20,7 @@ export function moveLinkedRoomReferences(state:any,stayId:string,fromRoom:string
 }
 
 export function editBooking(state:any,s:any,b:any,by:string){
- if(s.status==='Checked Out')throw Error('This stay is checked out. Its booking details are closed.');
+ if(['Checked Out','Cancelled'].includes(s.status))throw Error('This stay is closed. Its booking details cannot be edited.');
  if(s.extensions?.length&&(b.checkIn!==s.checkIn||b.checkOut!==s.checkOut||b.rateCents!==(s.rateCents??Math.round(s.base/((Date.parse(s.checkOut)-Date.parse(s.checkIn))/86400000)))))throw Error('This booking has stay extensions. Use Extend Stay to change its dates; other details can still be edited.');
  validatePackageChange(s,b);
  const trial={...state,stays:state.stays.filter((x:any)=>x.id!==s.id)};
