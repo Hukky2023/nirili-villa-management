@@ -83,3 +83,16 @@ test('Manage Booking shows the linked arrival buggy status and driver',()=>{
  assert.equal(view.transportPlan.arrival.buggy.driver,'Ahmed');
 });
 
+
+
+test('all booking flows share the same room-conflict rule',()=>{
+ const {stayBlocksRoomAvailability}=load('../lib/rooms.ts');
+ const base={id:'old',room:'204',checkIn:'2026-12-10',checkOut:'2026-12-14'};
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Confirmed'},'204','2026-12-12','2026-12-13'),true);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'In House'},'204','2026-12-12','2026-12-13'),true);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Cancelled'},'204','2026-12-12','2026-12-13'),false);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Checked Out'},'204','2026-12-12','2026-12-13'),false);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Confirmed'},'204','2026-12-14','2026-12-16'),false);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Confirmed'},'203','2026-12-12','2026-12-13'),false);
+ assert.equal(stayBlocksRoomAvailability({...base,status:'Confirmed'},'204','2026-12-12','2026-12-13','old'),false);
+});
