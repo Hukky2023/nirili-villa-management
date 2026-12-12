@@ -122,6 +122,7 @@ export function roomAvailability(state:any,checkIn:string,checkOut:string,pax:nu
  return rooms.filter((room:any)=>{
   const capacity=Number(room.capacity)||3;
   if(room.status==='Maintenance'||capacity<pax)return false;
+  if(bookingClosureForStay(state,checkIn,checkOut,String(room.number)))return false;
   return !stays.some((stay:any)=>stayBlocksRoomAvailability(stay,String(room.number),checkIn,checkOut,excludeStayId));
  });
 }
