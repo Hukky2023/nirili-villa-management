@@ -1,6 +1,7 @@
 import {recoverStayPackages} from './stay-package';
 import {defaultTransportPlan} from './transport-plan';
 import {bookingClosureForStay} from './booking-closures';
+import {stayBlocksRoomAvailability} from './rooms';
 export const bookingManageHost='https://stay.nirilihotels.com';
 
 export function createBookingManageToken(){
@@ -121,7 +122,7 @@ export function roomAvailability(state:any,checkIn:string,checkOut:string,pax:nu
  return rooms.filter((room:any)=>{
   const capacity=Number(room.capacity)||3;
   if(room.status==='Maintenance'||capacity<pax)return false;
-  return !stays.some((stay:any)=>stay.id!==excludeStayId&&stay.room===room.number&&!['Checked Out','Cancelled'].includes(stay.status)&&stay.checkIn<checkOut&&stay.checkOut>checkIn);
+  return !stays.some((stay:any)=>stayBlocksRoomAvailability(stay,String(room.number),checkIn,checkOut,excludeStayId));
  });
 }
 
