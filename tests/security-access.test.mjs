@@ -111,7 +111,7 @@ test('admin and reception retain complete booking management workflow',()=>{
  for(const user of [{role:'admin',permissions:[]},{role:'staff',permissions:['guesthouse_reception']}])assert.deepEqual(projection.staffData(user,payload),payload);
 });
 test('unassigned staff receive no service orders',()=>assert.deepEqual(projection.staffData({role:'staff',permissions:[]},payload).orders,[]));
-const push=load('lib/web-push.ts',{'./auth':{}});
+const push=load('lib/web-push.ts',{'./auth':{},'./firebase-push':{}});
 test('push destinations allow browser providers and reject private hosts and deceptive URLs',()=>{
  for(const u of ['https://fcm.googleapis.com/fcm/send/test','https://updates.push.services.mozilla.com/wpush/v2/test','https://web.push.apple.com/test','https://wns2-by3p.notify.windows.com/test'])assert.equal(push.validPushEndpoint(u),true,u);
  for(const u of ['https://127.0.0.1/test','https://localhost/test','https://169.254.169.254/test','https://fcm.googleapis.com.evil.example/test','https://evil.example/?host=fcm.googleapis.com','https://user:pass@fcm.googleapis.com/test','http://fcm.googleapis.com/test','https://fcm.googleapis.com:8443/test'])assert.equal(push.validPushEndpoint(u),false,u);
