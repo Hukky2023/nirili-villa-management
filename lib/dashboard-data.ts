@@ -87,7 +87,7 @@ function receipts(state:Row,transport:Row,today:string,includeTransfers:boolean)
   const date=maldivesDate(when);if(!date){undated++;return;}
   const day=byDate.get(date);if(day)day[currency==='USD'?'usdCents':'mvrCents']+=value;
  };
- const stayPayments=list(state.stays).flatMap(stay=>list(stay.payments));
+ const stayPaymentReferences=new Set(list(state.stays).flatMap(stay=>list(stay.payments).map(payment=>payment.reference)));
  for(const stay of list(state.stays)){
   // Undated legacy opening balances must not be reported as today's takings.
   add(`initial:${stay.id}`,stay.initialPaid,stay.initialPaidAt);
@@ -95,7 +95,7 @@ function receipts(state:Row,transport:Row,today:string,includeTransfers:boolean)
  }
  for(const order of list(state.posOrders)){
   // Linked POS payments already appear in the room payment ledger.
-  if(stayPayments.some(p=>p.reference===order.id))continue;
+  if(stayPaymentReferences.has(order.id))continue;
   const changes=list(order.history).filter(h=>/^Payment changed: /.test(text(h.detail))&&Number.isSafeInteger(h.cents));
   let recorded=false;
   for(const [index,change] of changes.entries()){
