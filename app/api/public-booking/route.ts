@@ -89,7 +89,7 @@ export async function GET(request:Request){
   const rooms=availability(state,checkIn,checkOut,0);
   const bookingClosed=rooms.length===0&&!!bookingClosureForStay(state,checkIn,checkOut);
   const nights=nightsBetween(checkIn,checkOut);
-  return Response.json({...base,availableRooms:rooms.length,bookingClosed,nights,packageExtras:packages.map(item=>({id:item.id,extraCents:extraNightPrice(state,item.mealPlan,requestedRooms,checkIn,checkOut,item.nights)})),estimates:plans.map(plan=>{const nightlyCents=nightly(plan,requestedRooms[0].adults+requestedRooms[0].children,state.roomRates,checkIn,state.roomRatePeriods||[]);const totalCents=requestedRooms.reduce((sum,room)=>sum+nightly(plan,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);return {name:plan,totalCents,nightlyCents};})},{headers});
+  return Response.json({...base,availableRooms:rooms.length,bookingClosed,nights,packageExtras:packages.map(item=>({id:item.id,extraCents:extraNightPrice(state,item.mealPlan,requestedRooms,checkIn,checkOut,item.nights)})),estimates:plans.map(plan=>{const nightlyCents=nightly(plan,requestedRooms[0].adults+requestedRooms[0].children,state.roomRates,checkIn,state.roomRatePeriods||[]);const totalCents=extraNightPrice(state,plan,requestedRooms,checkIn,checkOut,0);return {name:plan,totalCents,nightlyCents};})},{headers});
  }catch{return Response.json({error:'Could not check room availability. Please try again.'},{status:503,headers});}
 }
 
@@ -126,7 +126,7 @@ export async function POST(request:Request){
   const packagePrice=selectedPackage?requestedRooms.reduce((sum:number,room:any)=>{const people=room.adults+room.children;const rate=Number((people===1?selectedPackage.singleCents:people===2?selectedPackage.doubleCents:selectedPackage.tripleCents)??selectedPackage.cents??0);return sum+rate*people;},0):0;
   const packageRatePerGuest=selectedPackage?Math.round(packagePrice/pax):0;
   const packageExtraCents=selectedPackage?extraNightPrice(state,meal,requestedRooms,checkIn,checkOut,Number(selectedPackage.nights)):0;
-  const estimate=selectedPackage?packagePrice+packageExtraCents:requestedRooms.reduce((sum:number,room:any)=>sum+nightly(meal,room.adults+room.children,state.roomRates,checkIn,state.roomRatePeriods||[])*nights,0);
+  const estimate=selectedPackage?packagePrice+packageExtraCents:extraNightPrice(state,meal,requestedRooms,checkIn,checkOut,0);
   const id='REQ-'+crypto.randomUUID().slice(0,8).toUpperCase(),manageToken=createBookingManageToken();
   const booking={
    id,token,manageToken,guest,whatsapp:phone,email,checkIn,checkOut,pax,adults,children,rooms:requestedRooms,roomCount:requestedRooms.length,meal,notes,transportPlan,
