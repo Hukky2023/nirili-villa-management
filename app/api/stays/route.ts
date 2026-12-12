@@ -8,7 +8,7 @@ import {prepareStayLogin,saveStayAccess} from '../../../lib/stay-login';
 import {restaurantOnly} from '../../../lib/pos-access';
 import {billPaymentKey} from '../../../lib/bill-payment';
 import {authDb,currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
-import {loadStays,stayView,stayKey,folioFor} from '../../../lib/stays';
+import {loadStays,stayView,stayKey,folioFor,projectStayFolios} from '../../../lib/stays';
 import {updateRoomInventory,stayBlocksRoomAvailability} from '../../../lib/rooms';
 import {readOperationalRecordPrimary} from '../../../lib/supabase-bridge';
 import {appendAccountHistory} from '../../../lib/account-history';
@@ -35,7 +35,7 @@ async function loadHotelPrimary(){
 }
 async function projectStayState(state:any,revision:number){
  recoverStayPackages(state);updateRoomInventory(state);state.requests??=[];state.orders??=[];state.posOrders??=[];state.stays??=[];state.bookingClosures??=[];
- return {...state,revision,stays:await Promise.all(state.stays.map(async(s:any)=>({...s,folio:await folioFor(s,state.orders)})))};
+ return {...state,revision,stays:await projectStayFolios(state.stays,state.orders)};
 }
 export async function GET(){const u=await currentUser();if(!canViewHotel(u)||restaurantOnly(u))return Response.json({error:'Hotel management access required'},{status:403});try{
  let primary:any=null;
