@@ -67,7 +67,7 @@ export function toConfirmedExcursionBooking(
     const fallbackCategories = Array.isArray(order.guestCategories) ? order.guestCategories : [];
     let ageCategory = text(saved?.ageCategory) || text(fallbackCategories[index]);
     if (!['adult','child','infant'].includes(ageCategory)) {
-      const adults = Math.max(0, Math.trunc(Number(order.adults) || 0));
+      const adults = Math.max(0, Math.trunc(Number.isFinite(Number(order.adults)) ? Number(order.adults) : guestCount));
       const children = Math.max(0, Math.trunc(Number(order.children) || 0));
       ageCategory = index < adults ? 'adult' : index < adults + children ? 'child' : 'infant';
     }
