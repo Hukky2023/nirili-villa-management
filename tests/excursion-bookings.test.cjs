@@ -121,3 +121,9 @@ test('new component and scheduler have valid TypeScript / JSX syntax', () => {
     assert.equal((result.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error).length, 0, file);
   }
 });
+
+test('legacy bookings without age counts project adults consistently', () => {
+  const booking = helpers.toConfirmedExcursionBooking(order, null, null, resources, false);
+  assert.equal(booking.adults, 2);
+  assert.deepEqual(booking.people.map(p => p.ageCategory), ['adult', 'adult']);
+});
