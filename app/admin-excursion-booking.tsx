@@ -25,7 +25,7 @@ const categoriesFor=(adults:number,children:number,infants:number)=>[
  ...Array.from({length:Math.max(0,infants)},()=> 'infant')
 ];
 const blankForm=()=>({
- scheduleId:'',menuItemId:'',guestType:'inhouse',stayId:'',guest:'',hotel:'',externalRoom:'',phone:'',email:'',
+ scheduleId:'',menuItemId:'',guestType:'inhouse',partnerId:'',stayId:'',guest:'',hotel:'',externalRoom:'',phone:'',email:'',
  quantity:1,adults:1,children:0,infants:0,groupName:'',guestNames:[''],guestCategories:['adult'],footSizes:[''],
  notes:'',vesselId:'',buggyRequested:false,privateBoatRequested:false
 });
@@ -35,6 +35,18 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  const [open,setOpen]=useState(false),[saving,setSaving]=useState(false),[loadingDay,setLoadingDay]=useState(false),[loadingMenu,setLoadingMenu]=useState(false),[formError,setFormError]=useState('');
  const [bookingDate,setBookingDate]=useState(date),[daySchedules,setDaySchedules]=useState<any[]>(schedules),[dayGroups,setDayGroups]=useState<Record<string,any>>(sharedBoatGroups);
  const [form,setForm]=useState<any>(blankForm());
+ const [partners,setPartners]=useState<any[]>([]),[loadingPartners,setLoadingPartners]=useState(false);
+ const selectedPartner=partners.find(p=>p.id===form.partnerId);
+ async function loadPartners(){
+  setLoadingPartners(true);setPartners([]);
+  try{const r=await fetch('/api/partners?purpose=excursion-booking',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||'Could not load partners.');setPartners(d.partners||[]);}
+  catch(e){fail((e as Error).message);}
+  finally{setLoadingPartners(false);}
+ }
+ function selectPartner(id:string){
+  const p=partners.find(p=>p.id===id);
+  setForm((x:any)=>({...x,partnerId:id,guest:p?.name||'',email:p?.email||'',phone:p?.phone||'',hotel:p?.pickup||p?.name||''}));
+ }
  const [liveMenu,setLiveMenu]=useState<any[]>(menu||[]);
 
  useEffect(()=>{if(!open){setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups)}},[date,schedules,sharedBoatGroups,open]);
@@ -140,6 +152,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
   const footSizes=(form.footSizes||[]).slice(0,total);
   if(snorkeling&&(footSizes.length!==total||footSizes.some((value:any)=>!Number.isInteger(Number(value))||Number(value)<15||Number(value)>50))){const missing=footSizes.findIndex((value:any)=>!Number.isInteger(Number(value))||Number(value)<15||Number(value)>50);fail('Enter an EU foot size from 15 to 50 for '+(guestNames[missing]||('Guest '+(missing+1)))+'. Foot size is required for snorkeling fins.');return;}
   if(form.guestType==='inhouse'&&!form.stayId){fail('Choose an in-house guest.');return;}
+  if(form.guestType==='partner'&&!selectedPartner){fail('Choose an active excursion selling partner.');return;}
   if(form.guestType==='walkin'&&(!form.guest.trim()||!form.phone.trim()||!form.email.trim())){fail('Enter the walk-in guest name, phone number and email address.');return;}
   if(historical&&(form.privateBoatRequested||needsExtraVessel)){fail('Past trips are for recording guests on the existing vessel only.');return;}
   if(needsExtraVessel&&!form.vesselId){fail('This departure does not have enough seats. Choose an extra vessel for this booking.');return;}
@@ -147,7 +160,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
   try{
    const payload=selected?{action:'admin-booking',date:bookingDate,scheduleId:selected.id,recordPastTrip:historical}:{action:'admin-booking-auto',date:bookingDate,menuItemId:selectedOther.id,forceUnscheduled:true};
    const r=await fetch('/api/excursion-schedules',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    ...payload,guestType:form.guestType,stayId:form.stayId,guest:form.guest,hotel:form.hotel,externalRoom:form.externalRoom,phone:form.phone,email:form.email,
+    ...payload,guestType:form.guestType,partnerId:form.partnerId,stayId:form.stayId,guest:form.guest,hotel:form.hotel,externalRoom:form.externalRoom,phone:form.phone,email:form.email,
     quantity:total,adults:Number(form.adults)||0,children:Number(form.children)||0,infants:Number(form.infants)||0,
     groupName:form.groupName,guestNames,guestCategories,footSizes:snorkeling?footSizes.map((value:any)=>Number(value)):[],
     privateBoatRequested:privateBoatEligible&&!!form.privateBoatRequested,vesselId:needsExtraVessel?form.vesselId:'',
@@ -182,7 +195,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
     <label>Available trip<select required disabled={loadingDay} value={form.scheduleId} onChange={e=>{const value=e.target.value;setForm({...form,scheduleId:value,menuItemId:value==='__other__'?form.menuItemId:'',vesselId:'',privateBoatRequested:false});if(value==='__other__')void loadExcursionMenu();}}><option value="">{loadingDay?'Loading trips…':'Choose available trip'}</option>{bookableSchedules.map((trip:any)=>{const tripGroup=trip.sharedBoatKey?dayGroups[trip.sharedBoatKey]:null;const tripBooked=Number(tripGroup?.bookedPax??trip.bookedPax??0);const tripCapacity=Number(tripGroup?.capacity??trip.capacity??0);const left=Math.max(0,tripCapacity-tripBooked);return <option key={trip.id} value={trip.id}>{trip.time} · {trip.name}{excursionDeparturePassed(trip.date,trip.time)?' · Past departure (record only)':''} · {left>0?left+' seat'+(left===1?'':'s')+' left':'FULL · extra vessel required'}</option>})}<option value="__other__">Other trip</option></select><small>{selected?selected.time+' Maldives time · '+remaining+' of '+capacity+' seats available':choosingOther?'Choose the excursion below. Admin will schedule the trip after booking.':'Choose a scheduled trip or Other trip.'}</small></label>
     {historical&&<div className="full admin-child-policy"><strong>Past departure</strong><span>Record guests who actually joined this trip. No new pickup or confirmation email will be sent.</span></div>}
     {choosingOther&&<label>Excursion<select required disabled={loadingMenu} value={form.menuItemId} onChange={e=>setForm({...form,menuItemId:e.target.value,privateBoatRequested:false})}><option value="">{loadingMenu?'Loading excursion menu…':'Choose excursion'}</option>{excursionMenu.map((item:any)=><option key={item.id} value={item.id}>{item.name}</option>)}</select><small>{loadingMenu?'Loading the latest excursion menu…':'All active excursions come directly from the Excursion menu. Other trip bookings go to Awaiting Scheduling.'}</small></label>}
-    <label>Guest type<select value={form.guestType} onChange={e=>setForm({...form,guestType:e.target.value,stayId:'',guest:'',hotel:'',externalRoom:'',phone:'',email:'',buggyRequested:false})}><option value="inhouse">In-house guest</option><option value="walkin">Walk-in guest</option></select></label>
+    <label>Guest type<select value={form.guestType} onChange={e=>{const guestType=e.target.value;setForm({...form,guestType,partnerId:'',stayId:'',guest:'',hotel:'',externalRoom:'',phone:'',email:'',buggyRequested:false});if(guestType==='partner')void loadPartners();}}><option value="inhouse">In-house guest</option><option value="walkin">Walk-in guest</option><option value="partner">Partner – Excursion Selling</option></select></label>
     <label>Family / group name<input maxLength={100} placeholder="Optional" value={form.groupName} onChange={e=>setForm({...form,groupName:e.target.value})}/><small>One booking and one combined payment can cover the whole family/group.</small></label>
     <div className="full admin-child-policy"><strong>Children policy</strong><span>{excursionChildPolicyText()}</span></div>
 
@@ -192,9 +205,10 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
     <label className="admin-booking-total-seats"><span>Total seats</span><input required type="number" min={1} max={100} value={form.quantity??''} onFocus={e=>e.currentTarget.select()} onChange={e=>setTotalSeats(e.target.value)}/><small>Changing total seats adjusts the adult count after child seats are reserved.</small></label>
 
     {form.guestType==='inhouse'?<label className="full">In-house guest<select required value={form.stayId} onChange={e=>selectInHouse(e.target.value)}><option value="">Choose room / guest</option>{inHouse.map((s:any)=><option key={s.id} value={s.id}>Room {s.room} · {s.guest}</option>)}</select><small>The excursion charge will be added to the room's main bill. Buggy pickup is included automatically.</small></label>:<>
-     <label>Lead guest<input required maxLength={100} value={form.guest} onChange={e=>updateWalkInLead(e.target.value)}/></label>
-     <label>Phone / WhatsApp<input required placeholder="+960..." maxLength={30} value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/></label>
-     <label>Email<input required type="email" maxLength={200} placeholder="guest@example.com" value={form.email||''} onChange={e=>setForm({...form,email:e.target.value})}/><small>Booking confirmation is sent automatically after the excursion is saved.</small></label>
+     {form.guestType==='partner'&&<label className="full">Excursion selling partner<select required disabled={loadingPartners} value={form.partnerId} onChange={e=>selectPartner(e.target.value)}><option value="">{loadingPartners?'Loading partners…':'Choose partner'}</option>{partners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>Only active partners with excursion selling permission.</small></label>}
+     <label>Lead guest<input required readOnly={form.guestType==='partner'} maxLength={100} value={form.guest} onChange={e=>updateWalkInLead(e.target.value)}/></label>
+     <label>Phone / WhatsApp<input required readOnly={form.guestType==='partner'} placeholder="+960..." maxLength={30} value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/></label>
+     <label>Email<input required readOnly={form.guestType==='partner'} type="email" maxLength={200} placeholder="guest@example.com" value={form.email||''} onChange={e=>setForm({...form,email:e.target.value})}/><small>Booking confirmation is sent automatically after the excursion is saved.</small></label>
      <label>Hotel / accommodation<input maxLength={150} placeholder="Optional" value={form.hotel} onChange={e=>setForm({...form,hotel:e.target.value})}/></label>
      <label>Room number<input maxLength={50} value={form.externalRoom} onChange={e=>setForm({...form,externalRoom:e.target.value})}/></label>
      <label className="full guest-buggy-request"><span><input type="checkbox" checked={!!form.buggyRequested} onChange={e=>setForm({...form,buggyRequested:e.target.checked})}/> Request buggy pickup</span><small>The guest should be ready outside the hotel or meeting location 15 minutes before departure.</small></label>
@@ -216,6 +230,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
 
     {selected&&<div className="full admin-booking-capacity"><span>{form.privateBoatRequested?'Private boat request':needsExtraVessel?'Extra vessel booking':'Selected trip'}</span><strong>{selected.time} · {selected.name}</strong><small>{booked+' / '+capacity+' confirmed · '+remaining+' seat'+(remaining===1?'':'s')+' remaining · '}{estimatedTotal?money(estimatedTotal)+' estimated total · ':''}{form.privateBoatRequested?'Awaiting Scheduling after save.':needsExtraVessel?'Separate vessel will be recorded for this booking.':'Departure time is checked using Maldives time (UTC+5).'}</small></div>}
     {selectedOther&&<div className="full admin-booking-capacity"><span>Awaiting Scheduling</span><strong>{selectedOther.name}</strong><small>{estimatedTotal?money(estimatedTotal)+' estimated total · ':''}Admin will assign the departure time, vessel and crew after the booking is saved.</small></div>}
+    {form.guestType==='partner'&&selectedPartner&&<div className="full admin-booking-capacity"><span>Partner bill · {selectedPartner.name}</span><strong>{money(Math.round(estimatedTotal*(100-Number(selectedPartner.excursionDiscountPercent||0))/100))} net estimated total</strong><small>Public total {money(estimatedTotal)} · Commission {selectedPartner.excursionDiscountPercent||0}% · Charged to partner on confirmation.</small></div>}
     <label className="full">Notes<textarea rows={3} maxLength={1000} value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})}/></label>
    </div>
    <footer><button type="button" className="excursion-secondary-btn" disabled={saving} onClick={close}>Cancel</button><button type="submit" className="excursion-primary-btn" disabled={saving||loadingDay||(!selected&&!selectedOther)||!form.quantity||form.quantity<1||form.quantity>100||(needsExtraVessel&&!form.vesselId)}>{saving?'Saving…':historical?'Record past booking':form.privateBoatRequested||selectedOther?'Save booking request':'Confirm booking'}</button></footer>
