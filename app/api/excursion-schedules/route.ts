@@ -49,12 +49,11 @@ function cleanAdminGuestDetails(input:any,quantity:number,lead:string,excursionN
   infants:guestCategories.filter(category=>category==='infant').length
  };
  if(categoryMix.adults!==mix.adults||categoryMix.children!==mix.children||categoryMix.infants!==mix.infants)throw Error('Guest age categories must match the adult and child totals.');
- let footSizes:number[]=[];
+ let footSizes:(number|null)[]=[];
  if(isSnorkelingTrip(excursionName)){
   const rawSizes=Array.isArray(input?.footSizes)?input.footSizes:[];
-  if(rawSizes.length<quantity)throw Error('Enter the EU foot size for every guest so snorkeling fins can be prepared.');
-  footSizes=rawSizes.slice(0,quantity).map((value:any)=>Number(value));
-  if(footSizes.some(size=>!Number.isInteger(size)||size<15||size>50))throw Error('EU foot sizes must be whole numbers from 15 to 50.');
+  footSizes=Array.from({length:quantity},(_,index)=>{const value=rawSizes[index];return value==null||String(value).trim()===''?null:Number(value);});
+  if(footSizes.some(size=>size!==null&&(!Number.isInteger(size)||size<15||size>50)))throw Error('EU foot sizes must be whole numbers from 15 to 50.');
  }
  return {guestNames,guestCategories,footSizes};
 }

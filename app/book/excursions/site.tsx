@@ -70,7 +70,7 @@ export default function ExternalExcursionBooking(){
     token:token.current,menuItemId:selected.id,date,guest:guests[0]?.name||'',phone,email,hotel,externalRoom:room,groupName,notes,
     guestNames:guests.map(guest=>guest.name),
     guestCategories:guests.map(guest=>guest.ageCategory),
-    footSizes:selected.needsFootSizes?guests.map(guest=>Number(guest.footSize)):[],
+    footSizes:selected.needsFootSizes?guests.map(guest=>guest.footSize.trim()===''?null:Number(guest.footSize)):[],
     buggyRequested,privateBoatRequested:privateBoat&&guests.length>=4
    };
    const response=await fetch('/api/public-excursions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -198,7 +198,7 @@ export default function ExternalExcursionBooking(){
       <span className="external-guest-number">{index+1}</span>
       <label><span>Guest name</span><input required maxLength={100} value={guest.name} onChange={event=>updateGuest(index,{name:event.target.value})} placeholder={index===0?'Lead guest full name':'Guest '+(index+1)+' full name'}/></label>
       <label><span>Age category</span><select required value={guest.ageCategory} onChange={event=>updateGuest(index,{ageCategory:event.target.value as Guest['ageCategory']})}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select></label>
-      {selected?.needsFootSizes&&<label><span>EU foot size</span><input required type="number" inputMode="numeric" min={15} max={50} step={1} value={guest.footSize} onChange={event=>updateGuest(index,{footSize:event.target.value})} placeholder="e.g. 42"/><small>For snorkeling fins</small></label>}
+      {selected?.needsFootSizes&&<label><span>EU foot size</span><input type="number" inputMode="numeric" min={15} max={50} step={1} value={guest.footSize} onChange={event=>updateGuest(index,{footSize:event.target.value})} placeholder="e.g. 42"/><small>For snorkeling fins</small></label>}
       <button className="external-remove" type="button" aria-label={'Remove guest '+(index+1)} disabled={guests.length===1} onClick={()=>removeGuest(index)}><Trash2/></button>
      </div>)}
     </div>

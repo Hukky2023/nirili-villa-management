@@ -45,7 +45,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  }
  function selectPartner(id:string){
   const p=partners.find(p=>p.id===id);
-  setForm((x:any)=>({...x,partnerId:id,guest:p?.name||'',email:p?.email||'',phone:p?.phone||'',hotel:p?.pickup||p?.name||''}));
+  setForm((x:any)=>({...x,partnerId:id,guest:p?.name||'',email:p?.email||'',phone:p?.phone||'',hotel:p?.pickup||p?.name||'',guestNames:Array.from({length:Number(x.quantity)||0},()=>p?.name||'')}));
  }
  const [liveMenu,setLiveMenu]=useState<any[]>(menu||[]);
 
@@ -103,7 +103,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  function fail(message:string){setFormError(message);onMessage('');}
  function close(){if(saving)return;setOpen(false);reset();}
  function resizeGuestArrays(current:any,total:number,categories:string[]){
-  const guestNames=Array.from({length:total},(_,index)=>String(current.guestNames?.[index]||''));
+  const guestNames=Array.from({length:total},(_,index)=>String(current.guestNames?.[index]||(current.guestType==='partner'?current.guest:'')));
   const footSizes=Array.from({length:total},(_,index)=>current.footSizes?.[index]??'');
   return {...current,quantity:total,guestCategories:categories,guestNames,footSizes,privateBoatRequested:total>=4?!!current.privateBoatRequested:false};
  }
@@ -150,7 +150,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
   if(guestNames.length!==total||guestNames.some((name:string)=>!name)){fail('Enter the name of every guest.');return;}
   if(guestCategories.length!==total||guestCategories.some((category:string)=>!['adult','child','infant'].includes(category))){fail('Choose an age category for every guest.');return;}
   const footSizes=(form.footSizes||[]).slice(0,total);
-  if(snorkeling&&(footSizes.length!==total||footSizes.some((value:any)=>!Number.isInteger(Number(value))||Number(value)<15||Number(value)>50))){const missing=footSizes.findIndex((value:any)=>!Number.isInteger(Number(value))||Number(value)<15||Number(value)>50);fail('Enter an EU foot size from 15 to 50 for '+(guestNames[missing]||('Guest '+(missing+1)))+'. Foot size is required for snorkeling fins.');return;}
+  if(snorkeling&&footSizes.some((value:any)=>value!==''&&value!=null&&(!Number.isInteger(Number(value))||Number(value)<15||Number(value)>50))){fail('EU foot sizes, when provided, must be whole numbers from 15 to 50.');return;}
   if(form.guestType==='inhouse'&&!form.stayId){fail('Choose an in-house guest.');return;}
   if(form.guestType==='partner'&&!selectedPartner){fail('Choose an active excursion selling partner.');return;}
   if(form.guestType==='walkin'&&(!form.guest.trim()||!form.phone.trim()||!form.email.trim())){fail('Enter the walk-in guest name, phone number and email address.');return;}
@@ -162,7 +162,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
    const r=await fetch('/api/excursion-schedules',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     ...payload,guestType:form.guestType,partnerId:form.partnerId,stayId:form.stayId,guest:form.guest,hotel:form.hotel,externalRoom:form.externalRoom,phone:form.phone,email:form.email,
     quantity:total,adults:Number(form.adults)||0,children:Number(form.children)||0,infants:Number(form.infants)||0,
-    groupName:form.groupName,guestNames,guestCategories,footSizes:snorkeling?footSizes.map((value:any)=>Number(value)):[],
+    groupName:form.groupName,guestNames,guestCategories,footSizes:snorkeling?footSizes.map((value:any)=>value===''||value==null?null:Number(value)):[],
     privateBoatRequested:privateBoatEligible&&!!form.privateBoatRequested,vesselId:needsExtraVessel?form.vesselId:'',
     notes:form.notes,buggyRequested:!!form.buggyRequested
    })});
@@ -215,12 +215,12 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
     </>}
 
     {totalGuests>0&&<div className="full admin-guest-roster">
-     <div className="admin-guest-roster-head"><div><strong>Guest details</strong><small>Names and age category are required for every passenger.{snorkeling?' EU foot size is also required for snorkeling fins.':''}</small></div><span>{totalGuests} guest{totalGuests===1?'':'s'}</span></div>
+     <div className="admin-guest-roster-head"><div><strong>Guest details</strong><small>Names and age category are required for every passenger.{snorkeling?' EU foot size is optional for snorkeling fins.':''}</small></div><span>{totalGuests} guest{totalGuests===1?'':'s'}</span></div>
      <div className="admin-guest-roster-list">{Array.from({length:totalGuests},(_,index)=><div className="admin-guest-row" key={index}>
       <span className="admin-guest-number">{index+1}</span>
       <label>Guest name<input required maxLength={100} value={form.guestNames?.[index]||''} onChange={e=>updateGuestName(index,e.target.value)} placeholder={'Guest '+(index+1)+' name'}/></label>
       <label>Age category<select required value={form.guestCategories?.[index]||'adult'} onChange={e=>updateGuestCategory(index,e.target.value)}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select><small>{ageLabel(form.guestCategories?.[index]||'adult')}</small></label>
-      {snorkeling&&<label>EU foot size<input aria-invalid={!!formError&&(!Number.isInteger(Number(form.footSizes?.[index]))||Number(form.footSizes?.[index])<15||Number(form.footSizes?.[index])>50)} type="number" inputMode="numeric" min={15} max={50} step={1} value={form.footSizes?.[index]??''} onChange={e=>{setFormError('');updateFootSize(index,e.target.value)}} placeholder="e.g. 42"/><small>Required for snorkeling fins · EU size 15–50</small></label>}
+      {snorkeling&&<label>EU foot size (optional)<input aria-invalid={!!formError&&!!form.footSizes?.[index]&&(!Number.isInteger(Number(form.footSizes?.[index]))||Number(form.footSizes?.[index])<15||Number(form.footSizes?.[index])>50)} type="number" inputMode="numeric" min={15} max={50} step={1} value={form.footSizes?.[index]??''} onChange={e=>{setFormError('');updateFootSize(index,e.target.value)}} placeholder="e.g. 42"/><small>Optional · EU size 15–50</small></label>}
      </div>)}</div>
     </div>}
 

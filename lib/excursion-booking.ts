@@ -66,9 +66,9 @@ function makeGuestRoster(orderId:string,names:string[],categories:string[]){
 }
 function cleanFootSizes(value:any,quantity:number,required:boolean){
  if(!required)return [];
- if(!Array.isArray(value)||value.length<quantity)throw Error('Enter the EU foot size for every guest so snorkeling fins can be prepared.');
- const sizes=value.slice(0,quantity).map((item:any)=>Number(item));
- if(sizes.length!==quantity||sizes.some((size:number)=>!Number.isInteger(size)||size<15||size>50))throw Error('Enter a valid EU foot size from 15 to 50 for every snorkeling guest.');
+ const raw=Array.isArray(value)?value:[];
+ const sizes=Array.from({length:quantity},(_,index)=>{const item=raw[index];return item==null||String(item).trim()===''?null:Number(item);});
+ if(sizes.some(size=>size!==null&&(!Number.isInteger(size)||size<15||size>50)))throw Error('EU foot sizes, when provided, must be whole numbers from 15 to 50.');
  return sizes;
 }
 function matches(order:any,schedule:any){

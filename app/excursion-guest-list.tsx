@@ -290,7 +290,7 @@ function GuestListDialog({scheduleId, tripName, date, onClose}: Props & {onClose
                 <div><dt>Trip date / time</dt><dd>{dateLabel(b.date)} · {b.time}{b.endTime?'–'+b.endTime:''} · Maldives time</dd></div>
                 <div><dt>Trip status</dt><dd>{b.tripStatus}</dd></div>
                 <div><dt>Assigned vessel</dt><dd>{b.vessel}</dd></div>
-                <div><dt>Assigned crew</dt><dd>{b.crew.join(', ') || 'Not assigned'}</dd></div>{b.footSizes.length>0&&<div><dt>Snorkeling foot sizes</dt><dd>{b.footSizes.map((size,index)=>'Guest '+(index+1)+': EU '+size).join(' · ')}</dd></div>}
+                <div><dt>Assigned crew</dt><dd>{b.crew.join(', ') || 'Not assigned'}</dd></div>{b.footSizes.some(size=>size!==null)&&<div><dt>Snorkeling foot sizes</dt><dd>{b.footSizes.map((size,index)=>size===null?'':'Guest '+(index+1)+': EU '+size).filter(Boolean).join(' · ')}</dd></div>}
                 <div><dt>Booking source</dt><dd>{b.source || 'Not recorded'}</dd></div>
                 <div><dt>Booked by</dt><dd>{b.createdBy || 'Not recorded'}</dd></div>
                 <div><dt>Booking created</dt><dd>{createdLabel(b.createdAt)}{b.createdAt && <small>Maldives time</small>}</dd></div>
