@@ -11,7 +11,7 @@ export type ConfirmedExcursionBooking = {
   notes: string; source: string; createdAt: string; createdBy: string;
   agentName: string; agentReference: string; agentCancelRequested: boolean;
   packageGroupId: string; packageName: string; packagePart: number; packageParts: number;
-  footSizes: number[]; people: ExcursionGuestPerson[]; attendanceReviewedAt: string;
+  footSizes: (number|null)[]; people: ExcursionGuestPerson[]; attendanceReviewedAt: string;
   guestNotified: boolean; guestNotifiedAt: string; guestNotifiedBy: string; guestNotificationChannel: string;
 };
 
@@ -59,7 +59,7 @@ export function toConfirmedExcursionBooking(
   const guestName = text(order.guest) || text(stay?.guest);
   const guestCount = Number.isFinite(quantity) ? Math.max(0, Math.trunc(quantity)) : 0;
   const savedRoster = Array.isArray(order.excursionGuestRoster) ? order.excursionGuestRoster : [];
-  const footSizes = Array.isArray(order.footSizes) ? order.footSizes.slice(0,guestCount).map((value:any)=>Number(value)).filter((value:number)=>Number.isInteger(value)&&value>=15&&value<=50) : [];
+  const footSizes = Array.isArray(order.footSizes) ? order.footSizes.slice(0,guestCount).map((value:any)=>{const size=Number(value);return Number.isInteger(size)&&size>=15&&size<=50?size:null;}) : [];
   const people = Array.from({length: guestCount}, (_, index) => {
     const slot = index + 1, id = text(order.id) + ':' + slot;
     const saved = savedRoster.find((person: any) => Number(person?.slot) === slot || text(person?.id) === id);
