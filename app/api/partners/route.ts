@@ -29,6 +29,10 @@ export async function GET(r:Request){
  const user=await currentUser();
  if(!canView(user))return denied();
  try{
+  if(new URL(r.url).searchParams.get('purpose')==='excursion-booking'){
+   const partners=(await loadPartners()).map(r=>r.partner).filter(p=>p.active&&p.permissions.includes('excursions')).map(p=>({id:p.id,name:p.name,email:p.email,phone:p.phone,pickup:p.pickup,excursionDiscountPercent:p.excursionDiscountPercent}));
+   return Response.json({partners},{headers});
+  }
   const month=new URL(r.url).searchParams.get('month')||islandToday().slice(0,7);
   if(!/^\d{4}-\d{2}$/.test(month))throw Error('Choose a valid month.');
   const [rows,{state:transport},{state:hotel},crewRows]=await Promise.all([loadPartners(),loadTransport(),loadStays(),readRecords<Crew>(CREW_PREFIX)]);
