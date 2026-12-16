@@ -53,3 +53,33 @@ export function partnerPackagePrice(input: QuoteInput) {
   totalCents: roomCents + excursionCents + transferCents,
  };
 }
+
+/** Use the booked transfer choice, not the current catalogue or net commission amount.
+ * Older partner bookings can recover a missing inclusion flag from the original public quote.
+ */
+export function bookedPartnerTransfer(booking:any,stay?:any):'none'|'arrival'|'return' {
+ const valid=(v:any):v is 'none'|'arrival'|'return'=>['none','arrival','return'].includes(v);
+ if(valid(booking?.packageTransferOption))return booking.packageTransferOption;
+ const legacy=(row:any):'arrival'|'return'|null=>{
+  const label=String(row?.packageTransferLabel||'').toLowerCase();
+  if(row?.packageIncludeTransfer===true)return label.includes('return')?'return':'arrival';
+  return null;
+ };
+ const pricing=booking?.tourOperatorPricing;
+ const publicCents=Number(pricing?.publicTransferCents);
+ const adults=Number(booking?.adults),children=Number(booking?.children??0);
+ const guests=Array.isArray(booking?.guests)?booking.guests:[];
+ const childRows=guests.slice(adults,adults+children);
+ if(Number.isSafeInteger(adults)&&adults>=1&&Number.isSafeInteger(children)&&children>=0&&childRows.length===children&&childRows.every((g:any)=>childAge(g.age)!==null)){
+  const chargeable=adults+childRows.filter((g:any)=>Number(g.age)>=3).length;
+  const oneWay=airportTransferCents*chargeable;
+  if(publicCents===oneWay*2)return 'return';
+  if(publicCents===oneWay)return 'arrival';
+  if(publicCents===0&&pricing?.publicTransferCents!=null)return 'none';
+ }
+ if(legacy(booking))return legacy(booking)!;
+ if(valid(booking?.transfer))return booking.transfer;
+ if(booking?.packageIncludeTransfer===false)return 'none';
+ if(valid(stay?.packageTransferOption))return stay.packageTransferOption;
+ return legacy(stay)||'none';
+}
