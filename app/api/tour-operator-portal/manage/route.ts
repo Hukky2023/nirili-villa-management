@@ -8,7 +8,7 @@ import {emitAdminNotification} from '../../../../lib/admin-notifications';
 import {tourOperatorFromRequest} from '../../../../lib/tour-operators';
 import {deleteBooking} from '../../../../lib/booking-admin';
 import {cancelLinkedTransportBookings} from '../../../../lib/linked-transport-bookings';
-import {childAge, partnerPackagePrice} from '../../../../lib/partner-package-pricing';
+import {childAge, partnerPackagePrice, bookedPartnerTransfer} from '../../../../lib/partner-package-pricing';
 
 const headers={'Cache-Control':'private, no-store'};
 const phonePattern=/^\+[1-9]\d{7,14}$/;
@@ -58,7 +58,7 @@ function rows(state:any,operatorId:string){
    meal:q.meal,status:q.status,stayStatus:stay?.status||'',estimate:q.estimate,notes:q.notes||'',packageName:q.packageName||'',roomType:q.tourOperatorRoomType||'',room:q.room||'',
    excursionIds:Array.isArray(q.packageSelectedExcursionIds)?q.packageSelectedExcursionIds.map((x:any)=>String(x)):Array.isArray(q.packageExcursions)?q.packageExcursions.map((x:any)=>String(x.id)):[],
    excursions:Array.isArray(q.packageExcursions)?q.packageExcursions.map((x:any)=>({id:String(x.id||''),name:String(x.name||x.id||'')})):[],
-   transfer:q.packageIncludeTransfer?(String(q.packageTransferLabel||'').toLowerCase().includes('return')?'return':'arrival'):'none',
+   transfer:bookedPartnerTransfer(q,stay),
    canManage:!['Cancelled','Declined','Checked Out','In House'].includes(String(status||''))&&String(q.checkIn||'')>=today
   };
  });
@@ -87,7 +87,7 @@ async function quote(state:any,operator:any,b:any){
  const total=pricing.totalCents;
  const packageName=text(b.packageName,120)||('Custom '+stayNights+'N '+meal+' package');
  return {guest,guests,phone,email,checkIn,checkOut,meal,roomType,adults,children,pax,stayNights,transfer,total,packageName,
-  packageFields:{packageName,packageQuotedCents:total,packageRatePerGuestCents:Math.round(total/pax),packageNights:stayNights,packageMealPlan:meal,packageIncludeTransfer:transfer!=='none',packageTransferLabel:transfer==='return'?'Return airport transfer':transfer==='arrival'?'Arrival airport transfer':'',packageSelectedExcursionIds:selectedIds,packageExcursions:selectedExcursions.flatMap((x:any)=>{const included=specialIncluded(x);return included.length?included:[{id:String(x.id),name:String(x.name||x.id)}];})},
+  packageFields:{packageName,packageQuotedCents:total,packageRatePerGuestCents:Math.round(total/pax),packageNights:stayNights,packageMealPlan:meal,packageTransferOption:transfer,packageIncludeTransfer:transfer!=='none',packageTransferLabel:transfer==='return'?'Return airport transfer':transfer==='arrival'?'Arrival airport transfer':'',packageSelectedExcursionIds:selectedIds,packageExcursions:selectedExcursions.flatMap((x:any)=>{const included=specialIncluded(x);return included.length?included:[{id:String(x.id),name:String(x.name||x.id)}];})},
   pricing
  };
 }

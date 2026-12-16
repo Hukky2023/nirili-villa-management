@@ -357,8 +357,17 @@ test('partner package applies child ages to room, excursion and transfer prices 
  assert.deepEqual(booking.guests.slice(1).map(g=>g.age),[2,12]);
  assert.equal(booking.packageQuotedCents,d.totalCents);
  assert.equal(booking.pax,3);
+ assert.equal(booking.packageTransferOption,'return');
+ assert.equal(d.bookings[0].transfer,'return');
+ // Simulate the historical missing inclusion flag after confirmation.
+ delete booking.packageTransferOption;booking.packageIncludeTransfer=false;booking.packageTransferLabel='';
  booking.stayId='confirmed-stay';
  s.hotel.state.stays.push({id:booking.stayId,room:'101',status:'Confirmed',checkIn:body.checkIn,checkOut:body.checkOut});
+ for(const route of [catalog,manage]){
+  const loaded=await route.GET(s.req('/api/tour-operator-portal','GET',undefined,cookie));
+  assert.equal(loaded.status,200);
+  assert.equal((await loaded.json()).bookings[0].transfer,'return');
+ }
  const edited={...body,action:'modify',id:d.id,guests:[guests[0],{...guests[1],age:1},{...guests[2],age:2}]};
  assert.equal((await post(manage,{...edited,guests:[guests[0],guests[1],{...guests[2],age:''}]})).status,400);
  const response=await post(manage,edited),updated=await response.json();
@@ -367,6 +376,8 @@ test('partner package applies child ages to room, excursion and transfer prices 
  assert.equal(s.hotel.state.stays[0].base,updated.totalCents);
  assert.deepEqual(s.hotel.state.stays[0].guests.slice(1).map(g=>g.age),[1,2]);
  assert.equal(s.hotel.state.requests[0].estimate,updated.totalCents);
+ assert.equal(updated.bookings[0].transfer,'return');
+ assert.equal(s.hotel.state.stays[0].packageTransferOption,'return');
 });
 
 test('partner child pricing includes age three, preserves adult tariffs and handles couple excursions',()=>{
@@ -398,4 +409,15 @@ test('partner transfers charge each leg at the adult rate from the third birthda
    assert.equal(quote.transferCents,2700*paying*legs);
   }
  }
+});
+
+test('booking confirmation transfer resolves exact legacy quote without using net commission',()=>{
+ const {bookedPartnerTransfer}=load('lib/partner-package-pricing.ts');
+ const booking={adults:2,children:1,guests:[{name:'A'},{name:'B'},{name:'C',age:5}],packageIncludeTransfer:false,tourOperatorPricing:{publicTransferCents:18000,transferCents:18000}};
+ assert.equal(bookedPartnerTransfer(booking),'return');
+ assert.equal(bookedPartnerTransfer({...booking,tourOperatorPricing:{publicTransferCents:9000,transferCents:0}}),'arrival');
+ assert.equal(bookedPartnerTransfer({...booking,tourOperatorPricing:{publicTransferCents:0,transferCents:0}}),'none');
+ assert.equal(bookedPartnerTransfer({...booking,packageTransferOption:'none'}),'none');
+ assert.equal(bookedPartnerTransfer({packageIncludeTransfer:true,packageTransferLabel:'Return airport transfer'}),'return');
+ assert.equal(bookedPartnerTransfer({packageIncludeTransfer:false}),'none');
 });

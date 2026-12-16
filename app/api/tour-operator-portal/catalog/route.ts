@@ -7,7 +7,7 @@ import {loadExcursionMenu} from '../../../../lib/excursion-menu';
 import {assertBookingDatesOpen,bookingClosureForStay} from '../../../../lib/booking-closures';
 import {emitAdminNotification} from '../../../../lib/admin-notifications';
 import {publicTourOperator,tourOperatorFromRequest} from '../../../../lib/tour-operators';
-import {airportTransferCents, childAge, partnerPackagePrice} from '../../../../lib/partner-package-pricing';
+import {airportTransferCents, childAge, partnerPackagePrice, bookedPartnerTransfer} from '../../../../lib/partner-package-pricing';
 
 const headers={'Cache-Control':'private, no-store'};
 const phonePattern=/^\+[1-9]\d{7,14}$/;
@@ -57,7 +57,7 @@ function bookingRows(state:any,operatorId:string){
    packageName:q.packageName,roomType:q.tourOperatorRoomType||'',createdAt:q.createdAt||'',stayId:q.stayId||'',room:q.room||stay?.room||'',
    excursionIds:Array.isArray(q.packageSelectedExcursionIds)?q.packageSelectedExcursionIds:Array.isArray(q.packageExcursions)?q.packageExcursions.map((x:any)=>String(x.id||'')):[],
    excursions:Array.isArray(q.packageExcursions)?q.packageExcursions.map((x:any)=>({id:String(x.id||''),name:String(x.name||x.id||'')})):[],
-   transfer:q.packageIncludeTransfer?(String(q.packageTransferLabel||'').toLowerCase().includes('return')?'return':'arrival'):'none',
+   transfer:bookedPartnerTransfer(q,stay),
    canManage:!['Cancelled','Declined','Deleted','Checked Out','In House'].includes(String(status||''))&&String(q.checkIn||'')>=today
   };
  });
@@ -126,7 +126,7 @@ export async function POST(r:Request){
    id,token:crypto.randomUUID(),guest,guests,whatsapp:phone,email,checkIn,checkOut,pax,adults,children,meal,notes:text(b.notes,1000),
    status:'Pending',source:'Tour operator · '+operator.name,createdAt,estimate:total,tourOperatorId:operator.id,tourOperatorName:operator.name,tourOperatorRoomType:roomType,
    packageId:'tour-package-'+operator.id+'-'+crypto.randomUUID().slice(0,8),packageName,packageQuotedCents:total,packageRatePerGuestCents:Math.round(total/pax),packageNights:stayNights,packageMealPlan:meal,
-   packageIncludeTransfer:transfer!=='none',packageTransferLabel:transfer==='return'?'Return airport transfer':transfer==='arrival'?'Arrival airport transfer':'',
+   packageTransferOption:transfer,packageIncludeTransfer:transfer!=='none',packageTransferLabel:transfer==='return'?'Return airport transfer':transfer==='arrival'?'Arrival airport transfer':'',
    packageSelectedExcursionIds:selectedIds,
    packageExcursions:selectedExcursions.flatMap((x:any)=>{
     const included=specialIncluded(x);
