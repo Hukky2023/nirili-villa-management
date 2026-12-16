@@ -17,6 +17,15 @@ import {applyExcursionScheduleTimeChange,excursionTimeChangeMessage} from '../..
 import {autoAssignExcursionOrder} from '../../../lib/excursion-auto-assignment';
 import {buildSpecialPackageOrders} from '../../../lib/special-package-booking';
 
+import {AGENT_SOURCE,loadAgents,netPriceCents,type Agent} from '../../../lib/excursion-agents';
+async function adminExcursionPartner(id:unknown){
+ const partner=(await loadAgents()).find(({agent})=>agent.active&&agent.id===String(id||''))?.agent;
+ if(!partner)throw Error('Choose an active partner with excursion selling permission.');
+ return partner;
+}
+function adminPartnerFields(partner:Agent,publicQuotedCents:number){
+ return {source:AGENT_SOURCE,agentId:partner.id,agentName:partner.name,agentPayer:'Agent',agentDiscountPercent:partner.discountPercent,publicQuotedCents,pickupLocation:partner.pickup};
+}
 const prefix='excursion-schedule:';
 const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'));
 const validTime=(v:any)=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
@@ -718,7 +727,7 @@ export async function PATCH(r:Request){
   if(b.action==='admin-booking-auto'){
    const date=String(b.date||''),menuItemId=String(b.menuItemId||'').slice(0,100),guestType=String(b.guestType||''),mix=excursionGuestMix(b,Number(b.quantity)||1,100),quantity=mix.total,notes=String(b.notes||'').trim().slice(0,1000),groupName=String(b.groupName||'').trim().replace(/\s+/g,' ').slice(0,100);
    const privateBoatRequested=quantity>=4&&b.privateBoatRequested===true;
-   if(!validDate(date)||!menuItemId||!['inhouse','walkin'].includes(guestType))throw Error('Check the excursion, date, guest type and number of guests.');
+   if(!validDate(date)||!menuItemId||!['inhouse','walkin','partner'].includes(guestType))throw Error('Check the excursion, date, guest type and number of guests.');
    const {state,revision}=await loadStays();
    await ensureStandardDailyExcursions(date);
    const menu=await loadExcursionMenu(),item=menu.find((x:any)=>x.id===menuItemId&&x.kind==='excursion'&&x.active!==false);
@@ -736,7 +745,9 @@ export async function PATCH(r:Request){
    const preferred=candidates.find((candidate:any)=>candidate.remaining>=quantity)?.schedule;
    const chosen=b.forceUnscheduled===true||privateBoatRequested?undefined:candidates.find((candidate:any)=>candidate.remaining>=quantity);
    let stay:any=null,guest='',phone='',email='',hotel='',room='',accountId:any=undefined,stayId:any=undefined;
-   if(guestType==='inhouse'){
+   const partner=guestType==='partner'?await adminExcursionPartner(b.partnerId):null;
+   if(partner){guest=partner.name;phone=partner.phone;email=partner.email;hotel=String(b.hotel||'').trim().slice(0,150)||partner.pickup||partner.name;room=String(b.externalRoom||'').trim().slice(0,50);}
+   else if(guestType==='inhouse'){
     stay=(state.stays||[]).find((x:any)=>x.id===String(b.stayId||'')&&x.status==='In House');
     if(!stay)throw Error('Choose a valid in-house guest.');
     guest=stay.guest;phone=stay.whatsapp||'';hotel='Nirili Villa';room=stay.room;accountId=stay.accountId;stayId=stay.id;
@@ -746,7 +757,7 @@ export async function PATCH(r:Request){
    }
    const details=cleanAdminGuestDetails(b,quantity,guest,item.name,mix);
    const unitPriceCents=Math.max(0,Number(item.cents)||0),pricingUnit=item.pricingUnit==='couple'?'couple':'guest';
-   const baseQuotedCents=excursionPriceCents(unitPriceCents,pricingUnit,mix),privateBoatSurchargeCents=privateBoatRequested?PRIVATE_BOAT_SURCHARGE_CENTS:0,quotedCents=baseQuotedCents+privateBoatSurchargeCents,id='EXC-'+crypto.randomUUID().slice(0,8).toUpperCase(),createdAt=new Date().toISOString();
+   const baseQuotedCents=excursionPriceCents(unitPriceCents,pricingUnit,mix),privateBoatSurchargeCents=privateBoatRequested?PRIVATE_BOAT_SURCHARGE_CENTS:0,publicQuotedCents=baseQuotedCents+privateBoatSurchargeCents,quotedCents=partner?netPriceCents(publicQuotedCents,partner.discountPercent):publicQuotedCents,id='EXC-'+crypto.randomUUID().slice(0,8).toUpperCase(),createdAt=new Date().toISOString();
    const guestData={groupName,guestNames:details.guestNames,guestCategories:details.guestCategories,excursionGuestRoster:makeAdminGuestRoster(id,details.guestNames,details.guestCategories),footSizes:details.footSizes};
    state.orders??=[];
    if(item.id==='special-package'){
@@ -774,17 +785,19 @@ export async function PATCH(r:Request){
     const resources=excursionResources(state);
     const packageBase={
      kind:'excursion',menuItemId:item.id,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,
-     pricingUnit,privateBoatRequested,privateBoatSurchargeCents,guest,phone,email:guestType==='walkin'?email:undefined,hotel,room,externalRoom:guestType==='walkin'?room:undefined,
+     pricingUnit,privateBoatRequested,privateBoatSurchargeCents,guest,phone,email:guestType!=='inhouse'?email:undefined,hotel,room,externalRoom:guestType!=='inhouse'?room:undefined,
      stayId,accountId,buggyRequested:guestType==='inhouse'||b.buggyRequested===true,notes,adminCreated:true,
      source:guestType==='inhouse'?(privateBoatRequested?'Admin · In-house private boat':'Admin · In-house package'):(privateBoatRequested?'Admin · Walk-in private boat':'Admin · Walk-in package'),
      createdBy:user.username,createdAt
     };
     const built=buildSpecialPackageOrders({base:packageBase,totalCents:quotedCents,plan:packagePlan,resources,sourceDate:date,pendingPrivateBoat:privateBoatRequested});
+    if(partner){let allocated=0;built.orders.forEach((order:any,index:number)=>{const publicPart=index===built.orders.length-1?publicQuotedCents-allocated:Math.floor(publicQuotedCents/built.orders.length);allocated+=publicPart;Object.assign(order,adminPartnerFields(partner,publicPart));});}
     state.orders.push(...built.orders);
-    const saved=await saveStayAccess(state,revision,user.userId);
+    if(partner){const order=state.orders.find((o:any)=>o.id===id);if(order)Object.assign(order,adminPartnerFields(partner,publicQuotedCents));}
+   const saved=await saveStayAccess(state,revision,user.userId);
     if(!saved)return Response.json({error:'Another booking was saved at the same time. Please try again.'},{status:409});
     const allConfirmed=built.orders.every((order:any)=>order.approvalStatus==='Approved');
-    if(guestType==='walkin'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:built.packageGroupId,excursion:item.name,date,quantity,quotedCents,hotel,status:allConfirmed?'Confirmed':'Pending',packageSegments:built.orders.map((order:any)=>({name:order.packageSegmentName||order.name,date:order.date,time:order.time||'',endTime:order.endTime||'',matchedScheduleName:order.matchedScheduleName||''}))});}catch{}
+    if(guestType!=='inhouse'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:built.packageGroupId,excursion:item.name,date,quantity,quotedCents,hotel,status:allConfirmed?'Confirmed':'Pending',packageSegments:built.orders.map((order:any)=>({name:order.packageSegmentName||order.name,date:order.date,time:order.time||'',endTime:order.endTime||'',matchedScheduleName:order.matchedScheduleName||''}))});}catch{}
     return Response.json({booking:{
      id:built.packageGroupId,packageGroupId:built.packageGroupId,status:allConfirmed?'Confirmed':'Pending',requiresScheduling:!allConfirmed,
      privateBoatRequested,privateBoatSurchargeCents,quotedCents,
@@ -793,22 +806,23 @@ export async function PATCH(r:Request){
    }
    if(chosen){
     const schedule=chosen.schedule,resources=excursionResources(state),vessel=resources.vessels.find((v:any)=>v.id===schedule.vesselId),crew=resources.crew.filter((c:any)=>schedule.crewIds?.includes(c.id));
-    state.orders.push({id,kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:quotedCents,quotedCents,baseQuotedCents,unitPriceCents,pricingUnit,privateBoatRequested:false,privateBoatSurchargeCents:0,guest,phone,email:guestType==='walkin'?email:undefined,hotel,room,externalRoom:guestType==='walkin'?room:undefined,stayId,accountId,buggyRequested:guestType==='inhouse'||b.buggyRequested===true,date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),notes,status:'Scheduled',approvalStatus:'Approved',seatRequest:false,unscheduledRequest:false,autoConfirmed:true,adminCreated:true,matchedFromMenu:true,matchedScheduleName:schedule.name,scheduleId:schedule.id,source:guestType==='inhouse'?'Admin · In-house':'Admin · Walk-in',schedule:{date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),...(schedule.returnTime?{returnTime:schedule.returnTime}:{}),vesselId:schedule.vesselId||'',vessel:vessel?.name||'',...(schedule.goproId?{goproId:schedule.goproId,gopro:resources.gopros.find((g:any)=>g.id===schedule.goproId)?.name||schedule.goproId}:{}),...(schedule.droneId?{droneId:schedule.droneId,drone:resources.drones.find((d:any)=>d.id===schedule.droneId)?.name||schedule.droneId}:{}),crewIds:schedule.crewIds||[],guideIds:schedule.guideIds||[],crew:crew.map((c:any)=>c.name)},guestNotified:false,createdBy:user.username,createdAt});
+    state.orders.push({id,kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:quotedCents,quotedCents,baseQuotedCents,unitPriceCents,pricingUnit,privateBoatRequested:false,privateBoatSurchargeCents:0,guest,phone,email:guestType!=='inhouse'?email:undefined,hotel,room,externalRoom:guestType!=='inhouse'?room:undefined,stayId,accountId,buggyRequested:guestType==='inhouse'||b.buggyRequested===true,date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),notes,status:'Scheduled',approvalStatus:'Approved',seatRequest:false,unscheduledRequest:false,autoConfirmed:true,adminCreated:true,matchedFromMenu:true,matchedScheduleName:schedule.name,scheduleId:schedule.id,source:guestType==='inhouse'?'Admin · In-house':'Admin · Walk-in',schedule:{date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),...(schedule.returnTime?{returnTime:schedule.returnTime}:{}),vesselId:schedule.vesselId||'',vessel:vessel?.name||'',...(schedule.goproId?{goproId:schedule.goproId,gopro:resources.gopros.find((g:any)=>g.id===schedule.goproId)?.name||schedule.goproId}:{}),...(schedule.droneId?{droneId:schedule.droneId,drone:resources.drones.find((d:any)=>d.id===schedule.droneId)?.name||schedule.droneId}:{}),crewIds:schedule.crewIds||[],guideIds:schedule.guideIds||[],crew:crew.map((c:any)=>c.name)},guestNotified:false,createdBy:user.username,createdAt});
    }else{
     const fallback=suggestedTripWindow(item.scheduleName||item.name),preferredTime=preferred?.time||fallback.time,preferredEndTime=preferred?.endTime||fallback.endTime;
-    state.orders.push({id,kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:0,quotedCents,baseQuotedCents,unitPriceCents,pricingUnit,privateBoatRequested,privateBoatSurchargeCents,guest,phone,email:guestType==='walkin'?email:undefined,hotel,room,externalRoom:guestType==='walkin'?room:undefined,stayId,accountId,buggyRequested:guestType==='inhouse'||b.buggyRequested===true,date,time:'',preferredTime,preferredEndTime,preferredScheduleId:preferred?.id||'',notes,status:'Awaiting scheduling',approvalStatus:'Pending',seatRequest:false,unscheduledRequest:true,autoConfirmed:false,adminCreated:true,requestedSchedule:true,guestNotified:false,source:guestType==='inhouse'?(privateBoatRequested?'Admin · In-house private boat':'Admin · In-house request'):(privateBoatRequested?'Admin · Walk-in private boat':'Admin · Walk-in request'),createdBy:user.username,createdAt});
+    state.orders.push({id,kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:0,quotedCents,baseQuotedCents,unitPriceCents,pricingUnit,privateBoatRequested,privateBoatSurchargeCents,guest,phone,email:guestType!=='inhouse'?email:undefined,hotel,room,externalRoom:guestType!=='inhouse'?room:undefined,stayId,accountId,buggyRequested:guestType==='inhouse'||b.buggyRequested===true,date,time:'',preferredTime,preferredEndTime,preferredScheduleId:preferred?.id||'',notes,status:'Awaiting scheduling',approvalStatus:'Pending',seatRequest:false,unscheduledRequest:true,autoConfirmed:false,adminCreated:true,requestedSchedule:true,guestNotified:false,source:guestType==='inhouse'?(privateBoatRequested?'Admin · In-house private boat':'Admin · In-house request'):(privateBoatRequested?'Admin · Walk-in private boat':'Admin · Walk-in request'),createdBy:user.username,createdAt});
    }
+   if(partner){const order=state.orders.find((o:any)=>o.id===id);if(order)Object.assign(order,adminPartnerFields(partner,publicQuotedCents));}
    const saved=await saveStayAccess(state,revision,user.userId);
    if(!saved)return Response.json({error:'Another booking was saved at the same time. Please try again.'},{status:409});
    const fallback=suggestedTripWindow(item.scheduleName||item.name);
-   if(guestType==='walkin'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:id,excursion:item.name,date,time:chosen?.schedule.time||'',endTime:chosen?.schedule.endTime||'',quantity,quotedCents,hotel,status:chosen?'Confirmed':'Pending'});}catch{}
+   if(guestType!=='inhouse'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:id,excursion:item.name,date,time:chosen?.schedule.time||'',endTime:chosen?.schedule.endTime||'',quantity,quotedCents,hotel,status:chosen?'Confirmed':'Pending'});}catch{}
    return Response.json({booking:{id,status:chosen?'Confirmed':'Pending',requiresScheduling:!chosen,matchedScheduleId:chosen?.schedule.id||'',matchedScheduleName:chosen?.schedule.name||'',time:chosen?.schedule.time||'',suggestedTime:chosen?'':(preferred?.time||fallback.time),privateBoatRequested,privateBoatSurchargeCents}},{status:201});
   }
 
   if(b.action==='admin-booking'){
    const date=String(b.date||''),scheduleId=String(b.scheduleId||'').slice(0,100),guestType=String(b.guestType||''),mix=excursionGuestMix(b,Number(b.quantity)||1,100),quantity=mix.total,notes=String(b.notes||'').trim().slice(0,1000),requestedVesselId=String(b.vesselId||'').slice(0,100),groupName=String(b.groupName||'').trim().replace(/\s+/g,' ').slice(0,100);
    const privateBoatRequested=quantity>=4&&b.privateBoatRequested===true;
-   if(!validDate(date)||!scheduleId||!['inhouse','walkin'].includes(guestType))throw Error('Check the excursion, guest type and number of guests.');
+   if(!validDate(date)||!scheduleId||!['inhouse','walkin','partner'].includes(guestType))throw Error('Check the excursion, guest type and number of guests.');
    const {state,revision}=await loadStays();
    // The booking screen is populated by schedulesForDate(), which may read the
    // primary Supabase schedule mirror before falling back to D1. Confirming a
@@ -853,7 +867,9 @@ export async function PATCH(r:Request){
     if(bookingConflict)throw Error(vessel.name+' is already assigned to another private/extra-vessel booking during this time.');
    }else vessel=resources.vessels.find((v:any)=>v.id===schedule.vesselId);
    let stay:any=null,guest='',phone='',email='',hotel='',room='',accountId:any=undefined,stayId:any=undefined;
-   if(guestType==='inhouse'){
+   const partner=guestType==='partner'?await adminExcursionPartner(b.partnerId):null;
+   if(partner){guest=partner.name;phone=partner.phone;email=partner.email;hotel=String(b.hotel||'').trim().slice(0,150)||partner.pickup||partner.name;room=String(b.externalRoom||'').trim().slice(0,50);}
+   else if(guestType==='inhouse'){
     stay=(state.stays||[]).find((s:any)=>s.id===String(b.stayId||'')&&s.status==='In House');
     if(!stay)throw Error('Choose a valid in-house guest.');
     guest=stay.guest;phone=stay.whatsapp||'';hotel='Nirili Villa';room=stay.room;accountId=stay.accountId;stayId=stay.id;
@@ -862,18 +878,19 @@ export async function PATCH(r:Request){
     if(!guest||!/^\+[1-9]\d{7,14}$/.test(phone)||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))throw Error('Enter the walk-in guest name, phone number with country code and a valid email address.');
    }
    const details=cleanAdminGuestDetails(b,quantity,guest,schedule.name,mix);
-   const crew=resources.crew.filter((c:any)=>schedule.crewIds?.includes(c.id)),unitPriceCents=Math.max(0,Number(schedule.priceCents)||0),baseQuotedCents=excursionPriceCents(unitPriceCents,'guest',mix),privateBoatSurchargeCents=privateBoatRequested?PRIVATE_BOAT_SURCHARGE_CENTS:0,cents=baseQuotedCents+privateBoatSurchargeCents,id='EXC-'+crypto.randomUUID().slice(0,8).toUpperCase(),createdAt=new Date().toISOString();
+   const crew=resources.crew.filter((c:any)=>schedule.crewIds?.includes(c.id)),unitPriceCents=Math.max(0,Number(schedule.priceCents)||0),baseQuotedCents=excursionPriceCents(unitPriceCents,'guest',mix),privateBoatSurchargeCents=privateBoatRequested?PRIVATE_BOAT_SURCHARGE_CENTS:0,publicQuotedCents=baseQuotedCents+privateBoatSurchargeCents,cents=partner?netPriceCents(publicQuotedCents,partner.discountPercent):publicQuotedCents,id='EXC-'+crypto.randomUUID().slice(0,8).toUpperCase(),createdAt=new Date().toISOString();
    const guestData={groupName,guestNames:details.guestNames,guestCategories:details.guestCategories,excursionGuestRoster:makeAdminGuestRoster(id,details.guestNames,details.guestCategories),footSizes:details.footSizes};
    state.orders??=[];
    if(privateBoatRequested){
-    state.orders.push({id,kind:'excursion',scheduleId:undefined,name:schedule.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:0,quotedCents:cents,baseQuotedCents,unitPriceCents,privateBoatRequested:true,privateBoatSurchargeCents,guest,phone,email:guestType==='walkin'?email:undefined,hotel,room,externalRoom:guestType==='walkin'?room:undefined,stayId,accountId,buggyRequested:!historical&&(guestType==='inhouse'||b.buggyRequested===true),date:schedule.date,time:'',preferredTime:schedule.time,preferredEndTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),preferredScheduleId:schedule.id,matchedScheduleName:schedule.name,notes,status:'Awaiting scheduling',approvalStatus:'Pending',seatRequest:false,unscheduledRequest:true,autoConfirmed:false,adminCreated:true,requestedSchedule:true,guestNotified:false,source:guestType==='inhouse'?'Admin · In-house private boat':'Admin · Walk-in private boat',createdBy:user.username,createdAt});
+    state.orders.push({id,kind:'excursion',scheduleId:undefined,name:schedule.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents:0,quotedCents:cents,baseQuotedCents,unitPriceCents,privateBoatRequested:true,privateBoatSurchargeCents,guest,phone,email:guestType!=='inhouse'?email:undefined,hotel,room,externalRoom:guestType!=='inhouse'?room:undefined,stayId,accountId,buggyRequested:!historical&&(guestType==='inhouse'||b.buggyRequested===true),date:schedule.date,time:'',preferredTime:schedule.time,preferredEndTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),preferredScheduleId:schedule.id,matchedScheduleName:schedule.name,notes,status:'Awaiting scheduling',approvalStatus:'Pending',seatRequest:false,unscheduledRequest:true,autoConfirmed:false,adminCreated:true,requestedSchedule:true,guestNotified:false,source:guestType==='inhouse'?'Admin · In-house private boat':'Admin · Walk-in private boat',createdBy:user.username,createdAt});
    }else{
-    state.orders.push({id,kind:'excursion',scheduleId:schedule.id,name:schedule.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents,quotedCents:cents,baseQuotedCents,unitPriceCents,privateBoatRequested:false,privateBoatSurchargeCents:0,guest,phone,email:guestType==='walkin'?email:undefined,hotel,room,externalRoom:guestType==='walkin'?room:undefined,stayId,accountId,buggyRequested:!historical&&(guestType==='inhouse'||b.buggyRequested===true),date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),returnTime:schedule.returnTime||'',notes,status:'Scheduled',approvalStatus:'Approved',seatRequest:false,autoConfirmed:true,adminCreated:true,separateVessel:needsExtraVessel,overflowVesselId:needsExtraVessel?vessel?.id:undefined,source:guestType==='inhouse'?'Admin · In-house':'Admin · Walk-in',schedule:{date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),...(schedule.returnTime?{returnTime:schedule.returnTime}:{}),vesselId:vessel?.id||schedule.vesselId||'',vessel:vessel?.name||'',...(schedule.goproId&&!needsExtraVessel?{goproId:schedule.goproId,gopro:resources.gopros.find((g:any)=>g.id===schedule.goproId)?.name||schedule.goproId}:{}),...(schedule.droneId&&!needsExtraVessel?{droneId:schedule.droneId,drone:resources.drones.find((d:any)=>d.id===schedule.droneId)?.name||schedule.droneId}:{}),crewIds:schedule.crewIds||[],guideIds:schedule.guideIds||[],crew:crew.map((c:any)=>c.name),extraVessel:needsExtraVessel},guestNotified:historical,recordedPastTrip:historical,createdBy:user.username,createdAt});
+    state.orders.push({id,kind:'excursion',scheduleId:schedule.id,name:schedule.name,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,...guestData,cents,quotedCents:cents,baseQuotedCents,unitPriceCents,privateBoatRequested:false,privateBoatSurchargeCents:0,guest,phone,email:guestType!=='inhouse'?email:undefined,hotel,room,externalRoom:guestType!=='inhouse'?room:undefined,stayId,accountId,buggyRequested:!historical&&(guestType==='inhouse'||b.buggyRequested===true),date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),returnTime:schedule.returnTime||'',notes,status:'Scheduled',approvalStatus:'Approved',seatRequest:false,autoConfirmed:true,adminCreated:true,separateVessel:needsExtraVessel,overflowVesselId:needsExtraVessel?vessel?.id:undefined,source:guestType==='inhouse'?'Admin · In-house':'Admin · Walk-in',schedule:{date:schedule.date,time:schedule.time,endTime:schedule.endTime||inferTripEndTime(schedule.name,schedule.time),...(schedule.returnTime?{returnTime:schedule.returnTime}:{}),vesselId:vessel?.id||schedule.vesselId||'',vessel:vessel?.name||'',...(schedule.goproId&&!needsExtraVessel?{goproId:schedule.goproId,gopro:resources.gopros.find((g:any)=>g.id===schedule.goproId)?.name||schedule.goproId}:{}),...(schedule.droneId&&!needsExtraVessel?{droneId:schedule.droneId,drone:resources.drones.find((d:any)=>d.id===schedule.droneId)?.name||schedule.droneId}:{}),crewIds:schedule.crewIds||[],guideIds:schedule.guideIds||[],crew:crew.map((c:any)=>c.name),extraVessel:needsExtraVessel},guestNotified:historical,recordedPastTrip:historical,createdBy:user.username,createdAt});
    }
+   if(partner){const order=state.orders.find((o:any)=>o.id===id);if(order)Object.assign(order,adminPartnerFields(partner,publicQuotedCents));}
    const saved=await saveStayAccess(state,revision,user.userId);
    if(!saved)return Response.json({error:'Another booking was saved at the same time. Please try again.'},{status:409});
    const savedBooking=state.orders.find((order:any)=>order.id===id);
-   if(!historical&&guestType==='walkin'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:id,excursion:schedule.name,date:schedule.date,time:privateBoatRequested?'':schedule.time,endTime:privateBoatRequested?'':(schedule.endTime||inferTripEndTime(schedule.name,schedule.time)),quantity,quotedCents:cents,hotel,status:privateBoatRequested?'Pending':'Confirmed'});}catch{}
+   if(!historical&&guestType!=='inhouse'&&email)try{await sendExternalExcursionBookedEmail({email,guest,reference:id,excursion:schedule.name,date:schedule.date,time:privateBoatRequested?'':schedule.time,endTime:privateBoatRequested?'':(schedule.endTime||inferTripEndTime(schedule.name,schedule.time)),quantity,quotedCents:cents,hotel,status:privateBoatRequested?'Pending':'Confirmed'});}catch{}
    return Response.json({booking:{id,guest,guestType,quantity,adults:mix.adults,children:mix.children,infants:mix.infants,cents:privateBoatRequested?0:cents,quotedCents:cents,status:privateBoatRequested?'Pending':'Confirmed',requiresScheduling:privateBoatRequested,scheduleId:savedBooking.scheduleId||'',extraVesselTrip:!!savedBooking.extraVesselTrip,separateVessel:!!savedBooking.separateVessel,vessel:savedBooking.schedule?.vessel||vessel?.name||'',privateBoatRequested,privateBoatSurchargeCents}},{status:201});
   }
 
