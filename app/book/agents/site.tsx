@@ -130,7 +130,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     // A stable token per selection prevents duplicate orders when the request is retried.
     const body={token:index===0?token.current:token.current.slice(0,25)+'-'+String(index).padStart(3,'0'),
      menuItemId:chosen.id,date:dates[chosen.id],...(scheduleChoice&&chosen.id===scheduleChoice.itemId&&dates[chosen.id]===scheduleChoice.date?{scheduleId:scheduleChoice.id}:{}),guest:guests[0]?.name||'',guestNames:guests.map(g=>g.name),
-     guestCategories:guests.map(g=>g.age),footSizes:chosen.needsFootSizes?guests.map(g=>Number(g.feet)):[],
+     guestCategories:guests.map(g=>g.age),footSizes:chosen.needsFootSizes?guests.map(g=>g.feet.trim()===''?null:Number(g.feet)):[],
      phone,email,hotel:pickup,externalRoom:room,guestDiscountPercent,notes,
      privateBoatRequested:privateBoat&&canPrivate,buggyRequested:buggy};
     const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -190,13 +190,13 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
       <span>{i+1}</span>
       <input required maxLength={100} aria-label={'Guest '+(i+1)+' full name'} placeholder={i===0?'Lead guest full name':'Full name'} value={g.name} onChange={e=>setGuest(i,{name:e.target.value})}/>
       <select aria-label={'Guest '+(i+1)+' age'} value={g.age} onChange={e=>setGuest(i,{age:e.target.value as Guest['age']})}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select>
-      {needsFootSizes&&<input className="nh-agent-feet" required type="number" min={15} max={50} inputMode="numeric" aria-label={'Guest '+(i+1)+' EU foot size'} placeholder="EU foot" value={g.feet} onChange={e=>setGuest(i,{feet:e.target.value})}/>}
+      {needsFootSizes&&<input className="nh-agent-feet" type="number" min={15} max={50} inputMode="numeric" aria-label={'Guest '+(i+1)+' EU foot size'} placeholder="EU foot (optional)" value={g.feet} onChange={e=>setGuest(i,{feet:e.target.value})}/>}
       <button type="button" aria-label={'Remove guest '+(i+1)} disabled={guests.length<=1} onClick={()=>setGuests(list=>list.filter((_,n)=>n!==i))}><Trash2/></button>
      </div>)}
     </div>
     <label style={{display:'block',marginTop:14}}><span>Lead guest email (required)</span><input style={{display:'block',width:'100%',marginTop:8}} required type="email" maxLength={254} autoComplete="email" placeholder="guest@example.com" value={email} onChange={e=>setEmail(e.target.value)}/></label>
     {guests.length<20&&<button type="button" className="nh-agent-add" onClick={()=>setGuests(list=>[...list,newGuest()])}><Plus/>Add guest</button>}
-    {needsFootSizes&&<p className="nh-hint">EU foot sizes let the crew prepare snorkeling fins before departure.</p>}
+    {needsFootSizes&&<p className="nh-hint">Optional EU foot sizes let the crew prepare snorkeling fins before departure.</p>}
    </div>
    <div className="nh-step">
     <h3>Booking details</h3>
