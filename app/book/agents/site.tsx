@@ -104,6 +104,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  const [pickup,setPickup]=useState(agent.pickup),[email,setEmail]=useState(''),[room,setRoom]=useState(''),[phone,setPhone]=useState(''),[guestDiscount,setGuestDiscount]=useState('0'),[notes,setNotes]=useState('');
  const [privateBoat,setPrivateBoat]=useState(false),[buggy,setBuggy]=useState(false);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[done,setDone]=useState<any>(null);
+ const [shareUrl,setShareUrl]=useState(''),[sharing,setSharing]=useState(false);
  const token=useRef('');
  useEffect(()=>{token.current=crypto.randomUUID();},[]);
  const selected=items.filter(i=>itemIds.includes(i.id));
@@ -118,6 +119,15 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  const guestPrice=Math.round(publicTotal*(100-guestDiscountPercent)/100);
  const setGuest=(i:number,patch:Partial<Guest>)=>setGuests(list=>list.map((g,n)=>n===i?{...g,...patch}:g));
 
+ async function shareGuestForm(){
+  if(sharing)return;setSharing(true);setError('');setShareUrl('');
+  try{
+   if(!selected.length||selected.some(i=>!dates[i.id]||dates[i.id]<today))throw Error('Select excursions and a valid date for each.');
+   const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create-invite',pickup,guestDiscountPercent,trips:selected.map(i=>({id:i.id,date:dates[i.id],...(scheduleChoice&&i.id===scheduleChoice.itemId&&dates[i.id]===scheduleChoice.date?{scheduleId:scheduleChoice.id}:{})}))})});
+   const d=await r.json();if(!r.ok)throw Error(d.error);setShareUrl(d.url);
+   if(navigator.share)try{await navigator.share({title:'Nirili Tours guest booking',text:'Please fill in your excursion booking details.',url:d.url});}catch{}
+  }catch(e){setError((e as Error).message);}finally{setSharing(false);}
+ }
  async function submit(e:React.FormEvent){
   e.preventDefault();if(busy)return;setBusy(true);setError('');
   try{
@@ -179,6 +189,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     {!items.length&&<p className="nh-hint">No published excursions are available.</p>}
     <p className="nh-hint">{selected.length} excursion{selected.length===1?'':'s'} selected. Each trip is scheduled separately for the same guests.</p>
     {selected.length>0&&<div className="nh-agent-trip-dates"><h3>Choose a date for each excursion</h3>{selected.map(i=><label key={i.id} className="nh-agent-trip-date"><span>{i.name}</span><input required type="date" min={today||undefined} value={dates[i.id]||''} onChange={e=>setDates(current=>({...current,[i.id]:e.target.value}))}/></label>)}</div>}
+    {selected.length>0&&<div style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-outline" disabled={sharing} onClick={()=>void shareGuestForm()}>{sharing?'Creating link…':'Share guest booking form'}</button><p className="nh-hint">Let your guest enter their own details and submit the booking. Link valid for 7 days.</p>{shareUrl&&<div style={{display:'grid',gap:8}}><input readOnly aria-label="Guest booking link" value={shareUrl}/><a className="nh-btn nh-btn-outline" href={'https://wa.me/?text='+encodeURIComponent('Please fill in your excursion booking: '+shareUrl)} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a><button type="button" className="nh-btn nh-btn-outline" onClick={()=>navigator.clipboard.writeText(shareUrl).catch(()=>setError('Select and copy the link above.'))}>Copy link</button></div>}</div>}
     <div className="nh-fields">
      <label><span><MapPin/>Pickup point</span><input required maxLength={150} value={pickup} onChange={e=>setPickup(e.target.value)}/></label>
     </div>

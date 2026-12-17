@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useState} from 'react';
+import SharedGuestBooking from './shared-guest-booking';
 import {Anchor,ArrowRight,BedDouble,Car,Handshake,LogOut,ShipWheel,Ticket} from 'lucide-react';
 import {AgentExcursions,Travel} from '../book/agents/site';
 import RoomPackages from '../tour-operator/site';
@@ -23,9 +24,11 @@ const SECTIONS:{id:Section;label:string;icon:any;needs:Permission[]}[]=[
 ];
 
 export default function PartnerPortal(){
+ const [invite,setInvite]=useState<string|null>(null);
  const [who,setWho]=useState<{partner:Partner|null;crew:CrewMember|null}|null|undefined>(undefined);
  const check=()=>fetch('/api/partner-portal/session',{cache:'no-store'}).then(r=>r.json()).then((d:any)=>setWho(d.partner||d.crew?d:null)).catch(()=>setWho(null));
- useEffect(()=>{void check();},[]);
+ useEffect(()=>{const token=new URLSearchParams(window.location.search).get('guestBooking');setInvite(token||'');if(!token)void check();},[]);
+ if(invite)return <SharedGuestBooking token={invite}/>;
  if(who===undefined)return <div className="pp-wrap"><p className="pp-muted">Loading…</p></div>;
  if(!who)return <Login onSignedIn={setWho}/>;
  if(who.crew)return <div className="op-portal" translate="no"><CrewWorkspace crew={who.crew} onSignedOut={()=>setWho(null)}/></div>;

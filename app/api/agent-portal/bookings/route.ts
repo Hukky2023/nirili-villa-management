@@ -1,3 +1,4 @@
+import {createGuestInvite,readGuestInvite,submitGuestInvite} from '../../../../lib/agent-guest-invite';
 import {limit,sameOrigin} from '../../../../lib/auth';
 import {islandToday} from '../../../../lib/guest-catalog';
 import {loadStays} from '../../../../lib/stays';
@@ -12,6 +13,8 @@ const signedOut=()=>Response.json({error:'Your session has ended. Please sign in
 const by=(agent:Agent)=>agent.name+' (agent)';
 
 export async function GET(r:Request){
+ const invite=new URL(r.url).searchParams.get('invite');
+ if(invite)return readGuestInvite(invite);
  try{
   const agent=await agentFromRequest(r);
   if(!agent)return signedOut();
@@ -26,6 +29,8 @@ export async function POST(r:Request){
  if(!sameOrigin(r))return Response.json({error:'Invalid request.'},{status:403,headers});
  let body:Record<string,any>;
  try{body=await r.json();}catch{return Response.json({error:'Could not read the booking.'},{status:400,headers});}
+ if(body.action==='submit-invite')return submitGuestInvite(r,body);
+ if(body.action==='create-invite'){try{return await createGuestInvite(r,body);}catch(e){return Response.json({error:(e as Error).message},{status:400,headers});}}
  const agent=await agentFromRequest(r).catch(()=>null);
  if(!agent)return signedOut();
  const result=await createExcursionBooking(body,{
