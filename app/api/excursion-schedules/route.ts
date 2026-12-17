@@ -1,3 +1,4 @@
+import {isManualExcursionSchedule} from '../../../lib/manual-excursion-schedule';
 import {authDb,currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
 import {loadStays,stayKey} from '../../../lib/stays';
 import {saveStayAccess} from '../../../lib/stay-login';
@@ -9,7 +10,7 @@ import {assertGuideRule,assignedGuideCount,cleanGuideSelection,guideRuleFor,requ
 import {excursionDeparturePassed,islandToday} from '../../../lib/guest-catalog';
 import {isPrivateResortVisit,isRomanticBeachDinner,ROMANTIC_BEACH_DINNER_SERVICE,RESORT_VISIT_SERVICE} from '../../../lib/excursion-services';
 import {clockMinutes,droneConflict,fridayExcursionBlackout,fridayExcursionBlackoutMessage,goproConflict,inferTripEndTime,isDroneRequiredTrip,isSnorkelingTrip,planSpecialPackageSchedules,PRIVATE_BOAT_SURCHARGE_CENTS,scheduleCanServeRequest,excursionScheduleLoadForOrder,scheduleMatchRank,specialPackageCoverage,suggestedTripWindow,timeRangesOverlap,vesselConflict} from '../../../lib/excursion-operations';
-import {deleteFutureExcursionSchedulesPrimary,mirrorExcursionScheduleRecord,mirrorHotelState,readExcursionSchedulesPrimary,readOperationalRecordPrimary,saveOperationalRecordPrimary,saveOperationalPairPrimary} from '../../../lib/supabase-bridge';
+import {mirrorExcursionScheduleRecord,mirrorHotelState,readExcursionSchedulesPrimary,readOperationalRecordPrimary,saveOperationalRecordPrimary,saveOperationalPairPrimary} from '../../../lib/supabase-bridge';
 import {sendExternalExcursionBookedEmail,sendExternalExcursionDeclinedEmail,sendExternalExcursionUpdatedEmail} from '../../../lib/excursion-email';
 import {sendGuestPushForExcursionTimeChange} from '../../../lib/web-push';
 import {addGuestNotification} from '../../../lib/guest-notifications';
@@ -131,57 +132,6 @@ function crewConflict(schedules:any[],candidate:{date:string;time:string;endTime
  return null;
 }
 
-const requestScheduleCleanupMarker='excursion-request-created-schedules-cleared-2026-09-19';
-async function clearExistingRequestCreatedSchedulesOnce(){
- const db=authDb();
- const marker=await db.prepare('SELECT key FROM operation_records WHERE key=?').bind(requestScheduleCleanupMarker).first<any>();
- if(marker)return;
- await db.batch([
-  db.prepare("DELETE FROM operation_records WHERE key LIKE ? AND (json_extract(payload,'$.createdFromRequest') IS NOT NULL OR json_extract(payload,'$.id') LIKE 'req-%')").bind(prefix+'%'),
-  db.prepare('INSERT OR IGNORE INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,1,?)')
-   .bind(requestScheduleCleanupMarker,JSON.stringify({at:new Date().toISOString(),action:'Removed booking-request-created schedules; kept regular schedule only.'}),'system:'+requestScheduleCleanupMarker)
- ]);
-}
-
-const manualScheduleMarker='excursion-manual-schedules-only-v2';
-async function clearFutureSchedulesForManualModeOnce(){
- const db=authDb();
- const marker=await db.prepare('SELECT key FROM operation_records WHERE key=?').bind(manualScheduleMarker).first<any>();
- if(marker)return;
- const today=islandToday();
- const rows=await db.prepare('SELECT key,payload FROM operation_records WHERE key LIKE ?').bind(prefix+'%').all<any>();
- const future=(rows.results||[]).map((row:any)=>{try{return {key:row.key,schedule:JSON.parse(row.payload||'{}')}}catch{return null}}).filter((row:any)=>row&&String(row.schedule?.date||'')>=today);
- const removedIds=new Set(future.map((row:any)=>String(row.schedule?.id||'')).filter(Boolean));
- if(removedIds.size){
-  const loaded=await loadStays(),state=loaded.state;
-  let changed=false;
-  for(const order of state.orders||[]){
-   if(order?.kind!=='excursion'||order.status==='Cancelled')continue;
-   const orderDate=String(order.date||order.schedule?.date||'');
-   if(orderDate<today||!removedIds.has(String(order.scheduleId||'')))continue;
-   order.status='Awaiting Scheduling';
-   order.approvalStatus='Pending';
-   order.unscheduledRequest=true;
-   order.seatRequest=false;
-   order.adminScheduled=false;
-   order.autoConfirmed=false;
-   order.guestNotified=false;
-   order.rescheduleReason='Excursion schedule cleared for manual scheduling';
-   delete order.scheduleId;delete order.schedule;delete order.time;delete order.endTime;delete order.vesselId;delete order.overflowVesselId;
-   changed=true;
-  }
-  if(changed){
-   const saved=await saveStayAccess(state,loaded.revision,'system:manual-excursion-scheduling-v2');
-   if(!saved)throw Error('Excursion bookings changed while clearing schedules. Refresh and try again.');
-  }
- }
- const statements=future.map((row:any)=>db.prepare('DELETE FROM operation_records WHERE key=?').bind(row.key));
- statements.push(db.prepare("DELETE FROM operation_records WHERE key LIKE 'excursion-standard-day:%'"));
- await db.batch(statements);
- await deleteFutureExcursionSchedulesPrimary(today);
- await db.prepare('INSERT OR REPLACE INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,1,?)')
-  .bind(manualScheduleMarker,JSON.stringify({at:new Date().toISOString(),today,removed:future.length,action:'All excursion schedules from today onward removed; manual scheduling enabled.'}),'system:'+manualScheduleMarker).run();
-}
 async function schedulesForDate(date:string){
  try{
   const primary=await readExcursionSchedulesPrimary(date);
@@ -197,12 +147,10 @@ export async function GET(r:Request){
  const date=new URL(r.url).searchParams.get('date')||'';
  if(!validDate(date))return Response.json({error:'Valid schedule date required.'},{status:400});
  try{
-  await clearExistingRequestCreatedSchedulesOnce();
-  await clearFutureSchedulesForManualModeOnce();
   const rawAll=await schedulesForDate(date);
   // Cancelled trips remain stored for history/audit, but are removed from the live admin schedule screen.
-  const raw=rawAll.filter((schedule:any)=>schedule.status!=='Cancelled');
   const loaded=await loadStays(),state=loaded.state;
+  const raw=rawAll.filter((schedule:any)=>schedule.status!=='Cancelled'&&(isManualExcursionSchedule(schedule)||(state.orders||[]).some((order:any)=>order.kind==='excursion'&&order.status!=='Cancelled'&&matches(order,schedule))));
   const recoveredOrders:any[]=[];
   for(const order of state.orders||[]){
    if(order?.kind!=='excursion'||order.date!==date||order.status==='Cancelled'||order.approvalStatus!=='Pending'||order.unscheduledRequest!==true)continue;
@@ -295,7 +243,7 @@ export async function POST(r:Request){
   if(droneClash)throw Error('This drone is already assigned to '+droneClash.name+' from '+droneClash.time+' to '+(droneClash.endTime||inferTripEndTime(droneClash.name,droneClash.time))+'. Choose another drone or a non-overlapping time.');
   const guideIds=cleanGuideSelection(input.guideIds,body.crewIds,crew);
   const id=crypto.randomUUID();
-  const record={id,...body,guideIds,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+  const record={id,...body,manualSchedule:true,standardDaily:false,guideIds,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   if(record.status!=='Closed')assertGuideRule(guideRuleFor(record,daySchedules,state.orders||[],crew));
   const key=prefix+body.date+':'+id;
   let revision=0;
@@ -332,7 +280,7 @@ export async function PUT(r:Request){
   const selection=raw.guideIds===undefined?(old.guideIds||[]).filter((guide:string)=>body.crewIds.includes(guide)):raw.guideIds;
   const guideIds=cleanGuideSelection(selection,body.crewIds,crew);
   const crewChanged=raw.crewIds!==undefined&&JSON.stringify([...(old.crewIds||[])].sort())!==JSON.stringify([...(body.crewIds||[])].sort());
-  const record={...old,...body,guideIds,id,updatedAt:new Date().toISOString()};
+  const record={...old,...body,manualSchedule:true,standardDaily:false,guideIds,id,updatedAt:new Date().toISOString()};
   if(crewChanged){delete record.crewReplacementNeeded;delete record.lastCrewUnavailability;}
   const daySchedules=await schedulesForDate(body.date);
   const crewClash=crewConflict(daySchedules,{date:body.date,time:body.time,endTime:body.endTime,crewIds:body.crewIds,excludeId:id});
@@ -631,7 +579,7 @@ export async function PATCH(r:Request){
    const assignedGuides=assignedGuideCount(guides,body.crewIds,resources.crew);
    if(assignedGuides<requiredGuides)throw Error('This booking has '+order.quantity+' guests. Assign at least '+requiredGuides+' guides before scheduling.');
    const scheduleId='req-'+crypto.randomUUID(),now=new Date().toISOString();
-   const record={id:scheduleId,...body,...(resortVisit?{returnTime,serviceType:RESORT_VISIT_SERVICE}:{}),guideIds:guides,privateTrip:!!order.privateBoatRequested,createdFromRequest:order.id,createdAt:now,updatedAt:now};
+   const record={id:scheduleId,...body,manualSchedule:true,standardDaily:false,...(resortVisit?{returnTime,serviceType:RESORT_VISIT_SERVICE}:{}),guideIds:guides,privateTrip:!!order.privateBoatRequested,createdFromRequest:order.id,createdAt:now,updatedAt:now};
    const key=prefix+body.date+':'+scheduleId;
    const inserted=await authDb().prepare('INSERT INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,1,?)').bind(key,JSON.stringify(record),user.userId).run();
    if(!inserted.meta.changes)throw Error('Could not create the requested trip.');
@@ -728,16 +676,16 @@ export async function PATCH(r:Request){
    const privateBoatRequested=quantity>=4&&b.privateBoatRequested===true;
    if(!validDate(date)||!menuItemId||!['inhouse','walkin','partner'].includes(guestType))throw Error('Check the excursion, date, guest type and number of guests.');
    const {state,revision}=await loadStays();
-   await ensureStandardDailyExcursions(date);
+
    const menu=await loadExcursionMenu(),item=menu.find((x:any)=>x.id===menuItemId&&x.kind==='excursion'&&x.active!==false);
    if(!item)throw Error('This excursion is no longer available.');
-   const allSchedules=(await schedulesForDate(date)).filter((schedule:any)=>schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+   const allSchedules=(await schedulesForDate(date)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
    const candidates=allSchedules
     .filter((schedule:any)=>scheduleCanServeRequest(item.scheduleName||item.name,schedule.name))
     .map((schedule:any)=>{
       const key=sharedKey(schedule),groupSchedules=key?allSchedules.filter((x:any)=>sharedKey(x)===key):[schedule],groupIds=new Set(groupSchedules.map((x:any)=>x.id));
       const capacity=Math.min(...groupSchedules.map((x:any)=>Math.max(1,Number(x.capacity)||1)));
-      const confirmedPax=(state.orders||[]).filter((o:any)=>o.kind==='excursion'&&!o.separateVessel&&isConfirmed(o)&&(groupIds.has(o.scheduleId)||groupSchedules.some((x:any)=>matches(o,x)))).reduce((n:number,o:any)=>n+Math.max(0,Number(o.quantity)||0),0);
+      const confirmedPax=(state.orders||[]).filter((o:any)=>o.kind==='excursion'&&!o.separateVessel&&isConfirmed(o)&&((String(o.date||o.schedule?.date||'')===schedule.date&&groupIds.has(o.scheduleId))||groupSchedules.some((x:any)=>matches(o,x)))).reduce((n:number,o:any)=>n+Math.max(0,Number(o.quantity)||0),0);
       return {schedule,capacity,confirmedPax,remaining:Math.max(0,capacity-confirmedPax),rank:scheduleMatchRank(item.scheduleName||item.name,schedule.name)};
     })
     .sort((a:any,b:any)=>(a.remaining>=quantity?0:1)-(b.remaining>=quantity?0:1)||String(a.schedule.time).localeCompare(String(b.schedule.time))||a.rank-b.rank||b.remaining-a.remaining);
@@ -765,15 +713,15 @@ export async function PATCH(r:Request){
      const packageCandidates:any[]=[];
      for(let offset=0;offset<7;offset++){
       const candidateDate=shiftDate(date,offset);
-      await ensureStandardDailyExcursions(candidateDate);
-      const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+
+      const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
       for(const schedule of daySchedules){
        if(norm(schedule.name)==='special package')continue;
        const coverage=specialPackageCoverage(schedule.name);
        if(!coverage.length)continue;
        const key=sharedKey(schedule),groupSchedules=key?daySchedules.filter((x:any)=>sharedKey(x)===key):[schedule],groupIds=new Set(groupSchedules.map((x:any)=>x.id));
        const capacity=Math.min(...groupSchedules.map((x:any)=>Math.max(1,Number(x.capacity)||1)));
-       const confirmedPax=(state.orders||[]).filter((o:any)=>o.kind==='excursion'&&!o.separateVessel&&isConfirmed(o)&&(groupIds.has(o.scheduleId)||groupSchedules.some((x:any)=>matches(o,x)))).reduce((n:number,o:any)=>n+Math.max(0,Number(o.quantity)||0),0);
+       const confirmedPax=(state.orders||[]).filter((o:any)=>o.kind==='excursion'&&!o.separateVessel&&isConfirmed(o)&&((String(o.date||o.schedule?.date||'')===schedule.date&&groupIds.has(o.scheduleId))||groupSchedules.some((x:any)=>matches(o,x)))).reduce((n:number,o:any)=>n+Math.max(0,Number(o.quantity)||0),0);
        const remaining=Math.max(0,capacity-confirmedPax);
        if(remaining<quantity)continue;
        packageCandidates.push({...schedule,date:candidateDate,coverage,remaining});

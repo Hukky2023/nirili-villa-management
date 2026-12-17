@@ -1,10 +1,11 @@
+import {readExcursionSchedulesPrimary} from './supabase-bridge';
+import {isManualExcursionSchedule} from './manual-excursion-schedule';
 import {authDb} from './auth';
 import {buildExcursionManifest} from './excursion-manifest';
 import {loadStays} from './stays';
 import {saveStayAccess} from './stay-login';
 import {excursionDeparturePassed,islandToday,validDate} from './guest-catalog';
 import {excursionResources} from './excursion-workflow';
-import {ensureStandardDailyExcursions} from './excursion-default-schedule';
 import {loadExcursionMenu} from './excursion-menu';
 import {excursionPriceCents,excursionChildPolicyText} from './excursion-children';
 import {isRomanticBeachDinner,ROMANTIC_BEACH_DINNER_SERVICE} from './excursion-services';
@@ -90,6 +91,8 @@ function candidateLoad(schedule:any,allSchedules:any[],orders:any[]){
 }
 const shiftDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
 async function schedulesForDate(date:string){
+ const primary=await readExcursionSchedulesPrimary(date);
+ if(primary.length)return primary.sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time))||String(a.name).localeCompare(String(b.name)));
  const rows=await authDb().prepare('SELECT payload FROM operation_records WHERE key LIKE ?').bind(prefix+date+':%').all<any>();
  return (rows.results||[]).map((row:any)=>JSON.parse(row.payload)).sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time))||String(a.name).localeCompare(String(b.name)));
 }
@@ -106,9 +109,8 @@ export async function partnerAvailableSchedules(){
   const date=shiftDate(today,day);
   const schedules=await schedulesForDate(date);
   for(const schedule of schedules){
-   if(schedule.date!==date||schedule.status!=='Open'||excursionDeparturePassed(schedule.date,schedule.time)||schedule.privateTrip||['Guests boarded','Departed','Guests boarded & Departed','Arrived','Completed','Arrived & Completed','Cancelled','Canceled'].includes(String(schedule.tripStatus||'')))continue;
+   if(!isManualExcursionSchedule(schedule)||schedule.date!==date||schedule.status!=='Open'||excursionDeparturePassed(schedule.date,schedule.time)||schedule.privateTrip||['Guests boarded','Departed','Guests boarded & Departed','Arrived','Completed','Arrived & Completed','Cancelled','Canceled'].includes(String(schedule.tripStatus||'')))continue;
    const manifest=buildExcursionManifest(schedule,schedules,state,resources,()=>false);
-   if(manifest.totals.pax<1)continue;
    const remaining=Math.max(0,manifest.totals.capacity-manifest.totals.boatPax);
    if(remaining<1)continue;
    const items=published.filter((item:any)=>scheduleCanServeRequest(item.scheduleName||item.name,schedule.name)).map((item:any)=>({id:item.id,name:item.name,cents:Math.max(0,Number(item.cents)||0),pricingUnit:item.pricingUnit==='couple'?'couple':'guest',needsFootSizes:item.id==='special-package'||isSnorkelingTrip(item.scheduleName||item.name)}));
@@ -230,8 +232,8 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
    const packageCandidates:any[]=[];
    for(let offset=0;offset<7;offset++){
     const candidateDate=shiftDate(date,offset);
-    await ensureStandardDailyExcursions(candidateDate);
-    const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+
+    const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
     for(const schedule of daySchedules){
      if(normal(schedule.name)==='special package')continue;
      if(!specialPackageCoverage(schedule.name).length)continue;
@@ -254,8 +256,7 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
    return {status:201,body:{ok:true,booking:{id:built.packageGroupId,manageUrl:manageUrl,email:emailResult,status:allConfirmed?'Confirmed':'Pending',requiresApproval:!allConfirmed,requiresScheduling:!allConfirmed,date:first?.date||date,time:first?.time||'',quotedCents,packageSegments}}};
   }
 
-  await ensureStandardDailyExcursions(date);
-  const allSchedules=(await schedulesForDate(date)).filter((schedule:any)=>schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+  const allSchedules=(await schedulesForDate(date)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
   const candidates=allSchedules
    .filter((schedule:any)=>scheduleCanServeRequest(item.scheduleName||item.name,schedule.name))
    .map((schedule:any)=>({schedule,...candidateLoad(schedule,allSchedules,state.orders),rank:scheduleMatchRank(item.scheduleName||item.name,schedule.name)}))
