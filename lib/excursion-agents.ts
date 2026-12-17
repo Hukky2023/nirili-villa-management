@@ -1,3 +1,5 @@
+import {excursionDeparturePassed,islandToday} from './guest-catalog';
+import {excursionReassignmentError} from './excursion-reassignment';
 import {loadPartners,partnerWith,type Partner,type Permission} from './partners';
 import {walkInExcursionPaidCents} from './walkin-excursion-access';
 
@@ -50,6 +52,9 @@ export async function loadAgents():Promise<{agent:Agent;revision:number}[]>{
 
 // ---- Bookings
 const cancelled=(order:any)=>order.status==='Cancelled'||order.approvalStatus==='Cancelled'||order.approvalStatus==='Declined';
+export function partnerEditAllowed(order:any){
+ return !!order&&!excursionReassignmentError(order)&&!['Cancelled','Declined'].includes(order.approvalStatus)&&!order.agentCancelRequest&&!order.buggyBoardedAt&&!order.buggyArrivedAt&&walkInExcursionPaidCents(order)===0&&order.date>=islandToday()&&!(order.time&&excursionDeparturePassed(order.date,order.time));
+}
 export function agentOrderStatus(order:any){
  if(order.approvalStatus==='Declined')return 'Declined';
  if(cancelled(order))return 'Cancelled';
@@ -84,6 +89,7 @@ export function agentBookingSummaries(state:any,agentId:string){
    pickup:first.pickupLocation||first.hotel||'',room:first.externalRoom||'',phone:first.phone||'',agentReference:first.agentReference||'',notes:first.notes||'',
    netCents,publicCents:live.reduce((sum,order)=>sum+Math.max(0,Number(order.publicQuotedCents)||0),0)||Math.max(0,Number(first.publicQuotedCents)||0),
    paidCents,balanceCents:Math.max(0,netCents-paidCents),createdAt:first.createdAt||'',
+   editableTrips:live.filter(partnerEditAllowed).map(order=>({id:order.id,name:order.name,date:order.date,guestNames:order.guestNames||[],guestCategories:order.guestCategories||Array.from({length:Number(order.quantity)||1},(_,i)=>i<Number(order.adults??order.quantity)?'adult':i<Number(order.adults??order.quantity)+Number(order.children||0)?'child':'infant'),footSizes:order.footSizes||[],email:order.email||'',phone:order.phone||'',pickup:order.pickupLocation||order.hotel||'',room:order.externalRoom||'',notes:order.notes||'',fixedCount:!!order.packageGroupId||!!order.privateBoatRequested||!!order.separateVessel})),
    segments:orders.length>1?orders.map(order=>({id:order.id,name:order.packageSegmentName||order.name,date:order.date||'',time:order.time||'',status:agentOrderStatus(order)})):[],
   };
  }).sort((a,b)=>b.date.localeCompare(a.date)||b.createdAt.localeCompare(a.createdAt));

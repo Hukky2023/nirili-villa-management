@@ -1,3 +1,4 @@
+import {editPartnerExcursion} from '../../../../lib/partner-excursion-edit';
 import {createGuestInvite,readGuestInvite,submitGuestInvite} from '../../../../lib/agent-guest-invite';
 import {limit,sameOrigin} from '../../../../lib/auth';
 import {islandToday} from '../../../../lib/guest-catalog';
@@ -53,8 +54,14 @@ export async function PATCH(r:Request){
   const agent=await agentFromRequest(r);
   if(!agent)return signedOut();
   const body:Record<string,any>=await r.json(),ref=String(body.ref||'').slice(0,40);
-  if(body.action!=='cancel')throw Error('Unknown action.');
   const {state,revision}=await loadStays();
+  if(body.action==='edit'){
+   const order=await editPartnerExcursion(state,agent,ref,body);
+   if(!await saveStayAccess(state,revision,'agent:'+agent.id))return Response.json({error:'Another change was saved. Please retry.'},{status:409,headers});
+   try{await emitAdminNotification({id:'excursion:agent-edit:'+ref+':'+Date.now(),type:'excursion',title:'Agent updated excursion booking',detail:agent.name+' · '+order.name+' · '+order.date,ref,url:'/home'});}catch{}
+   return Response.json({ok:true,bookings:agentBookingSummaries(state,agent.id)},{headers});
+  }
+  if(body.action!=='cancel')throw Error('Unknown action.');
   const result=cancelAgentBooking(state,agent.id,ref,body.reason,islandToday(),by(agent));
   if(!await saveStayAccess(state,revision,'agent:'+agent.id))return Response.json({error:'Another change was saved at the same time. Please try again.'},{status:409,headers});
   const first=result.orders[0];

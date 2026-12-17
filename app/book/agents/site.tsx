@@ -8,7 +8,9 @@ type Agent={id:string;name:string;contactName:string;pickup:string;discountPerce
 type Item={id:string;name:string;detail:string;cents:number;netCents:number;pricingUnit:'guest'|'couple';group:string;needsFootSizes:boolean};
 type Guest={name:string;age:'adult'|'child'|'infant';feet:string};
 type AvailableSchedule={id:string;name:string;date:string;time:string;endTime:string;remaining:number;items:{id:string;name:string;cents:number;pricingUnit:string;needsFootSizes:boolean}[]};
+type EditableTrip={id:string;name:string;date:string;guestNames:string[];guestCategories:string[];footSizes:(number|null)[];email:string;phone:string;pickup:string;room:string;notes:string;fixedCount:boolean};
 type Booking={
+ editableTrips?:EditableTrip[];
  ref:string;excursion:string;date:string;time:string;endTime:string;status:'Confirmed'|'Pending'|'Cancelled'|'Declined';
  cancelRequested:boolean;leadGuest:string;guestNames:string[];guests:number;adults:number;children:number;infants:number;
  pickup:string;room:string;phone:string;agentReference:string;notes:string;netCents:number;publicCents:number;paidCents:number;balanceCents:number;createdAt:string;
@@ -241,6 +243,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
 function Bookings({agent,bookings,today,onChanged}:{agent:Agent;bookings:Booking[];today:string;onChanged:(list:Booking[])=>void}){
  const [view,setView]=useState<'upcoming'|'past'|'cancelled'>('upcoming'),[query,setQuery]=useState('');
  const [busy,setBusy]=useState(''),[error,setError]=useState(''),[cancelling,setCancelling]=useState<Booking|null>(null),[reason,setReason]=useState('');
+ const [editing,setEditing]=useState<EditableTrip|null>(null);
  const month=today.slice(0,7);
  const thisMonth=bookings.filter(b=>b.date.startsWith(month)&&b.status!=='Cancelled'&&b.status!=='Declined');
  const owed=thisMonth.filter(b=>b.status==='Confirmed').reduce((s,b)=>s+b.netCents,0),paid=thisMonth.filter(b=>b.status==='Confirmed').reduce((s,b)=>s+b.paidCents,0);
@@ -252,6 +255,10 @@ function Bookings({agent,bookings,today,onChanged}:{agent:Agent;bookings:Booking
  });
  if(view==='upcoming')shown.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
 
+ async function saveEdit(e:React.FormEvent){
+  e.preventDefault();if(!editing||busy)return;setBusy(editing.id);setError('');
+  try{const r=await fetch('/api/agent-portal/bookings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...editing,action:'edit',ref:editing.id})});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not update booking.');onChanged(d.bookings||[]);setEditing(null);}catch(e){setError((e as Error).message);}finally{setBusy('');}
+ }
  async function cancel(){
   if(!cancelling||busy)return;setBusy(cancelling.ref);setError('');
   try{
@@ -290,9 +297,16 @@ function Bookings({agent,bookings,today,onChanged}:{agent:Agent;bookings:Booking
    {b.cancelRequested&&<p className="nh-agent-note">You asked us to cancel this booking. Our team will confirm shortly.</p>}
    {b.status!=='Cancelled'&&b.status!=='Declined'&&<div className="nh-agent-actions">
     <a href={b.phone?waLink(b.phone,voucher(b,agent)):'https://wa.me/?text='+encodeURIComponent(voucher(b,agent))} target="_blank" rel="noopener noreferrer"><MessageCircle/>Send to guest</a>
+    {(b.editableTrips||[]).map(t=><button key={t.id} type="button" onClick={()=>{setEditing(t);setError('');}}>Edit booking{b.segments.length?' · '+t.name:''}</button>)}
     {!b.cancelRequested&&b.date>=today&&<button type="button" className="is-danger" onClick={()=>{setCancelling(b);setReason('');setError('');}}><X/>{b.status==='Pending'?'Cancel':'Request cancellation'}</button>}
    </div>}
   </article>)}</div>:<div className="nh-agent-empty">{view==='upcoming'?'No upcoming bookings. Use New booking to send your first guests.':view==='past'?'No past trips yet.':'No cancelled bookings.'}</div>}
+  {editing&&<div className="nh-agent-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-edit-title"><div style={{maxHeight:'90vh',overflowY:'auto'}}><h3 id="agent-edit-title">Edit booking</h3><p>{editing.name}</p><form onSubmit={saveEdit} className="nh-transfer-form">
+  <label>Excursion date<input type="date" required min={today} value={editing.date} onChange={e=>setEditing({...editing,date:e.target.value})}/></label>
+  {editing.guestNames.map((name,i)=><div key={i} style={{display:'grid',gap:8}}><label>Guest {i+1} name<input required maxLength={100} value={name} onChange={e=>setEditing({...editing,guestNames:editing.guestNames.map((n,j)=>i===j?e.target.value:n)})}/></label><label>Age category<select disabled={editing.fixedCount} value={editing.guestCategories[i]||'adult'} onChange={e=>setEditing({...editing,guestCategories:editing.guestCategories.map((n,j)=>i===j?e.target.value:n)})}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select></label><label>EU foot size (optional)<input type="number" min={15} max={50} value={editing.footSizes[i]??''} onChange={e=>{const feet=Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null);feet[i]=e.target.value?Number(e.target.value):null;setEditing({...editing,footSizes:feet});}}/></label>{!editing.fixedCount&&editing.guestNames.length>1&&<button type="button" onClick={()=>setEditing({...editing,guestNames:editing.guestNames.filter((_,j)=>j!==i),guestCategories:editing.guestCategories.filter((_,j)=>j!==i),footSizes:Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null).filter((_,j)=>j!==i)})}>Remove guest</button>}</div>)}
+  {!editing.fixedCount&&editing.guestNames.length<20&&<button type="button" onClick={()=>setEditing({...editing,guestNames:[...editing.guestNames,''],guestCategories:[...editing.guestCategories,'adult'],footSizes:[...Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null),null]})}>+ Add guest</button>}
+  <label>Guest email<input required type="email" value={editing.email} onChange={e=>setEditing({...editing,email:e.target.value})}/></label><label>WhatsApp<input type="tel" value={editing.phone} onChange={e=>setEditing({...editing,phone:e.target.value})}/></label><label>Pickup point<input required value={editing.pickup} onChange={e=>setEditing({...editing,pickup:e.target.value})}/></label><label>Room<input value={editing.room} onChange={e=>setEditing({...editing,room:e.target.value})}/></label><label>Notes<textarea value={editing.notes} onChange={e=>setEditing({...editing,notes:e.target.value})}/></label>
+  <p className="nh-hint">Changing the date sends the excursion back to Nirili for manual scheduling. Passenger changes depend on available seats and may change your bill.</p>{error&&<p className="nh-error" role="alert">{error}</p>}<footer><button type="button" disabled={!!busy} onClick={()=>setEditing(null)}>Close</button><button type="submit" disabled={!!busy}>{busy?'Saving…':'Save changes'}</button></footer></form></div></div>}
   {cancelling&&<div className="nh-agent-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-cancel-title">
    <div>
     <h3 id="agent-cancel-title">{cancelling.status==='Pending'?'Cancel this booking?':'Ask Nirili to cancel?'}</h3>

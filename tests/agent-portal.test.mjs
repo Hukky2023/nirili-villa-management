@@ -460,3 +460,16 @@ test('partner schedule lists empty manual trips but not generated trips',async()
  assert.deepEqual(d.schedules.map(x=>x.id),['manual-trip']);
  assert.equal(d.schedules[0].remaining,10);
 });
+
+test('partners can edit their own confirmed excursion and date changes return to scheduling',async()=>{
+ const s=setup();await s.createAgent();s.addTrip(TRIP);const {cookie}=await s.signIn();
+ const booked=await (await s.book(cookie)).json(),ref=booked.booking.id;
+ const body={action:'edit',ref,date:TRIP,guestNames:['Anna Updated','Ben Lee'],guestCategories:['adult','adult'],footSizes:[null,42],email:'anna@example.com',pickup:'Island Breeze GH',phone:'',room:'204',notes:'Updated'};
+ const patch=(data,session=cookie)=>s.portal.PATCH(s.req('/api/agent-portal/bookings','PATCH',data,session));
+ assert.equal((await patch(body,'')).status,401);
+ assert.equal((await patch({...body,ref:'other'})).status,400);
+ let r=await patch(body);assert.equal(r.status,200,JSON.stringify(await r.clone().json()));
+ assert.equal(s.hotel.state.orders[0].guest,'Anna Updated');assert.equal(s.hotel.state.orders[0].approvalStatus,'Approved');
+ r=await patch({...body,date:'2026-10-04'});assert.equal(r.status,200,JSON.stringify(await r.clone().json()));
+ assert.equal(s.hotel.state.orders[0].approvalStatus,'Pending');assert.equal(s.hotel.state.orders[0].scheduleId,undefined);
+});
