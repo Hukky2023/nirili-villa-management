@@ -59,7 +59,7 @@ function setup({staff={role:'admin',userId:'U1',displayName:'Admin',username:'ad
  };
  const stubs={
   auth,
-  'supabase-bridge':{supabaseBridgeConfigured:()=>false,readOperationalRecordPrimary:async()=>null,readOperationalRecordsPrimary:async()=>[],saveOperationalRecordPrimary:async()=>0},
+  'supabase-bridge':{supabaseBridgeConfigured:()=>false,readExcursionSchedulesPrimary:async()=>[],readOperationalRecordPrimary:async()=>null,readOperationalRecordsPrimary:async()=>[],saveOperationalRecordPrimary:async()=>0},
   'guest-catalog':{plans:['Bed & Breakfast'],islandToday:()=>TODAY,validDate:d=>/^\d{4}-\d{2}-\d{2}$/.test(d),excursionDeparturePassed:()=>false},
   stays:{loadStays:async()=>({state:structuredClone(hotel.state),revision:hotel.revision})},
   'stay-login':{saveStayAccess:async(state,revision)=>{if(revision!==hotel.revision)return false;hotel.state=structuredClone(state);hotel.revision++;return true;}},
@@ -420,4 +420,43 @@ test('booking confirmation transfer resolves exact legacy quote without using ne
  assert.equal(bookedPartnerTransfer({...booking,packageTransferOption:'none'}),'none');
  assert.equal(bookedPartnerTransfer({packageIncludeTransfer:true,packageTransferLabel:'Return airport transfer'}),'return');
  assert.equal(bookedPartnerTransfer({packageIncludeTransfer:false}),'none');
+});
+
+test('shared guest form is anonymous, agent-linked and idempotent',async()=>{
+ const s=setup();const agent=await s.createAgent();s.addTrip(TRIP);
+ const {cookie}=await s.signIn();
+ const post=(body,session='')=>s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,session));
+ const inviteBody={action:'create-invite',trips:[{id:'sandbank',date:TRIP}]};
+ assert.equal((await post(inviteBody)).status,401);
+ const created=await post(inviteBody,cookie),link=await created.json();
+ assert.equal(created.status,201,JSON.stringify(link));
+ const token=new URL(link.url).searchParams.get('guestBooking');
+ const preview=await s.portal.GET(s.req('/api/agent-portal/bookings?invite='+token,'GET'));
+ assert.equal(preview.status,200);
+ const details=await preview.json();
+ assert.equal(details.agentName,'Island Breeze');
+ assert.equal(details.discount,undefined);
+ assert.equal(details.agentId,undefined);
+ assert.equal(details.trips[0].date,TRIP);
+ const body={action:'submit-invite',invite:token,guestNames:['Anna Lee'],guestCategories:['adult'],footSizes:[null],email:'anna@example.com',agentId:'forged',guestDiscountPercent:100};
+ const response=await post(body),result=await response.json();
+ assert.equal(response.status,201,JSON.stringify(result));
+ assert.equal(result.results[0].status,'Confirmed');
+ const order=s.hotel.state.orders[0];
+ assert.equal(order.agentId,agent.id);
+ assert.equal(order.guest,'Island Breeze - Anna Lee');
+ assert.deepEqual(order.guestNames,['Anna Lee']);
+ assert.equal(order.cents,2250);
+ assert.equal(s.emails[0].guest,'Anna Lee');
+ const repeated=await (await post(body)).json();
+ assert.deepEqual(repeated.results,result.results);
+ assert.equal(s.hotel.state.orders.length,1);
+});
+test('partner schedule lists empty manual trips but not generated trips',async()=>{
+ const s=setup();await s.createAgent();const {cookie}=await s.signIn();
+ s.addTrip(TRIP,{id:'manual-trip'});s.addTrip(TRIP,{id:'std-v7-trip1'});
+ const r=await s.portal.GET(s.req('/api/agent-portal/bookings?view=schedules','GET',null,cookie));
+ const d=await r.json();assert.equal(r.status,200,JSON.stringify(d));
+ assert.deepEqual(d.schedules.map(x=>x.id),['manual-trip']);
+ assert.equal(d.schedules[0].remaining,10);
 });
