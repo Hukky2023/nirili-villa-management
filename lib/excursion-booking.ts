@@ -1,4 +1,5 @@
 import {authDb} from './auth';
+import {buildExcursionManifest} from './excursion-manifest';
 import {loadStays} from './stays';
 import {saveStayAccess} from './stay-login';
 import {excursionDeparturePassed,islandToday,validDate} from './guest-catalog';
@@ -82,8 +83,9 @@ function candidateLoad(schedule:any,allSchedules:any[],orders:any[]){
  const key=sharedKey(schedule);
  const groupSchedules=key?allSchedules.filter((item:any)=>sharedKey(item)===key):[schedule];
  const groupIds=new Set(groupSchedules.map((item:any)=>item.id));
+ const bookedDate=(order:any)=>String(order.date||order.schedule?.date||'');
  const capacity=Math.min(...groupSchedules.map((item:any)=>Math.max(1,Number(item.capacity)||1)));
- const confirmedPax=orders.filter((order:any)=>order.kind==='excursion'&&!order.separateVessel&&order.status!=='Cancelled'&&order.approvalStatus!=='Pending'&&order.approvalStatus!=='Declined'&&order.approvalStatus!=='Cancelled'&&(groupIds.has(order.scheduleId)||groupSchedules.some((item:any)=>matches(order,item)))).reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.quantity)||0),0);
+ const confirmedPax=orders.filter((order:any)=>order.kind==='excursion'&&!order.separateVessel&&order.status!=='Cancelled'&&order.approvalStatus!=='Pending'&&order.approvalStatus!=='Declined'&&order.approvalStatus!=='Cancelled'&&((bookedDate(order)===schedule.date&&groupIds.has(order.scheduleId))||groupSchedules.some((item:any)=>matches(order,item)))).reduce((sum:number,order:any)=>sum+Math.max(0,Number(order.quantity)||0),0);
  return {capacity,confirmedPax,remaining:Math.max(0,capacity-confirmedPax)};
 }
 const shiftDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
@@ -96,15 +98,18 @@ async function schedulesForDate(date:string){
 export async function partnerAvailableSchedules(){
  const today=islandToday();
  const {state}=await loadStays();
+ const resources=excursionResources(state);
  const menu=await loadExcursionMenu();
  const published=menu.filter((item:any)=>item.kind==='excursion'&&item.active!==false&&item.publishedToWebsite===true);
  const result:any[]=[];
  for(let day=0;day<7;day++){
   const date=shiftDate(today,day);
-  await ensureStandardDailyExcursions(date);
-  const schedules=(await schedulesForDate(date)).filter((s:any)=>s.status==='Open'&&!excursionDeparturePassed(s.date,s.time));
+  const schedules=await schedulesForDate(date);
   for(const schedule of schedules){
-   const {remaining}=candidateLoad(schedule,schedules,state.orders||[]);
+   if(schedule.date!==date||schedule.status!=='Open'||excursionDeparturePassed(schedule.date,schedule.time)||schedule.privateTrip||['Guests boarded','Departed','Guests boarded & Departed','Arrived','Completed','Arrived & Completed','Cancelled','Canceled'].includes(String(schedule.tripStatus||'')))continue;
+   const manifest=buildExcursionManifest(schedule,schedules,state,resources,()=>false);
+   if(manifest.totals.pax<1)continue;
+   const remaining=Math.max(0,manifest.totals.capacity-manifest.totals.boatPax);
    if(remaining<1)continue;
    const items=published.filter((item:any)=>scheduleCanServeRequest(item.scheduleName||item.name,schedule.name)).map((item:any)=>({id:item.id,name:item.name,cents:Math.max(0,Number(item.cents)||0),pricingUnit:item.pricingUnit==='couple'?'couple':'guest',needsFootSizes:item.id==='special-package'||isSnorkelingTrip(item.scheduleName||item.name)}));
    if(items.length)result.push({id:String(schedule.id),name:String(schedule.name),date,time:String(schedule.time),endTime:String(schedule.endTime||''),remaining,items});
