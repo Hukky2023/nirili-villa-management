@@ -12,6 +12,7 @@ export async function GET(r:Request){
  try{
   const partner=await partnerFromRequest(r);
   if(partner)return Response.json({partner:publicPartner(partner),crew:null},{headers});
+  if(new URL(r.url).searchParams.get('app')==='pt-nirili')return Response.json({partner:null,crew:null},{headers});
   const found=await crewFromRequest(r);
   return Response.json({partner:null,crew:found?crewView(found.crew,found.operator):null},{headers});
  }catch{return Response.json({error:'Could not check your sign-in. Please retry.'},{status:503,headers});}
@@ -26,6 +27,7 @@ export async function POST(r:Request){
   if(!await limit('partner-login-ip:'+ip,60,900000)||!await limit('partner-login:'+username,10,900000))return Response.json({error:'Too many attempts. Try again in 15 minutes.'},{status:429,headers});
   const result=await signInPartner(username,password);
   if(result)return Response.json({partner:publicPartner(result.partner),crew:null},{headers:{...headers,'Set-Cookie':result.cookie}});
+  if(body.app==='pt-nirili')return Response.json({error:'An active Nirili partner account is required.'},{status:401,headers});
   const crew=await signInCrew(username,password);
   if(crew)return Response.json({partner:null,crew:crewView(crew.crew,crew.operator)},{headers:{...headers,'Set-Cookie':crew.cookie}});
   return Response.json({error:'Incorrect username or password, or this account is paused. Contact Nirili if you need help.'},{status:401,headers});

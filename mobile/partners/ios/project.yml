@@ -1,0 +1,19 @@
+name: PTNirili
+options:
+  bundleIdPrefix: com.nirili
+targets:
+  PTNirili:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - PTNirili.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nirili.partners
+        INFOPLIST_KEY_CFBundleDisplayName: PT-nirili
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1,2"

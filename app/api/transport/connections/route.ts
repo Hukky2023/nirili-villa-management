@@ -22,6 +22,7 @@ export async function GET(){
     apps:[
      {id:'nirili-connect',name:'Nirili Connect',role:'Guest booking, live seat selection and individual tickets',url:'https://nirili-ride.floot.app'},
      {id:'ntadmin',name:'NTadmin',role:'Speedboat fleet, recurring schedules, crew and passenger manifests',url:'https://nirili-transfer-agent.floot.app'},
+     {id:'pt-nirili',name:'PT-nirili',role:'Registered partner accounts · excursion bookings, schedules, payments and permitted services',url:'https://partners.nirilihotels.com/?app=pt-nirili'},
      {id:'nirili-management-mobile',name:'Nirili Villa Management App',role:'Staff mobile dashboard, bookings, excursions, restaurant and bills · Integration pending',url:'',availability:'development'}
     ],
     note:'Nirili Connect and NTadmin use the shared management transport ledger. The Nirili Management mobile app is a separate project awaiting publication and secure API integration. This reports shared data, not independent app uptime.'

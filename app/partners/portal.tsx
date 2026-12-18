@@ -24,36 +24,37 @@ const SECTIONS:{id:Section;label:string;icon:any;needs:Permission[]}[]=[
 ];
 
 export default function PartnerPortal(){
+ const [mobile,setMobile]=useState(false);
  const [invite,setInvite]=useState<string|null>(null);
  const [who,setWho]=useState<{partner:Partner|null;crew:CrewMember|null}|null|undefined>(undefined);
- const check=()=>fetch('/api/partner-portal/session',{cache:'no-store'}).then(r=>r.json()).then((d:any)=>setWho(d.partner||d.crew?d:null)).catch(()=>setWho(null));
- useEffect(()=>{const token=new URLSearchParams(window.location.search).get('guestBooking');setInvite(token||'');if(!token)void check();},[]);
+ const check=(pt=false)=>fetch('/api/partner-portal/session'+(pt?'?app=pt-nirili':''),{cache:'no-store'}).then(r=>r.json()).then((d:any)=>setWho(d.partner||d.crew?d:null)).catch(()=>setWho(null));
+ useEffect(()=>{const query=new URLSearchParams(window.location.search),pt=query.get('app')==='pt-nirili'||navigator.userAgent.includes('PT-nirili/');setMobile(pt);const token=query.get('guestBooking');setInvite(pt?'':token||'');if(pt||!token)void check(pt);},[]);
  if(invite)return <SharedGuestBooking token={invite}/>;
  if(who===undefined)return <div className="pp-wrap"><p className="pp-muted">Loading…</p></div>;
- if(!who)return <Login onSignedIn={setWho}/>;
+ if(!who)return <Login onSignedIn={setWho} mobile={mobile}/>;
  if(who.crew)return <div className="op-portal" translate="no"><CrewWorkspace crew={who.crew} onSignedOut={()=>setWho(null)}/></div>;
  return <Shell partner={who.partner!} onSignedOut={()=>setWho(null)}/>;
 }
 
-function Login({onSignedIn}:{onSignedIn:(who:any)=>void}){
+function Login({onSignedIn,mobile}:{onSignedIn:(who:any)=>void;mobile:boolean}){
  const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function submit(e:React.FormEvent){
   e.preventDefault();if(busy)return;setBusy(true);setError('');
   try{
-   const r=await fetch('/api/partner-portal/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})}),d:any=await r.json().catch(()=>({}));
+   const r=await fetch('/api/partner-portal/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,...(mobile?{app:'pt-nirili'}:{})})}),d:any=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(d.error||'Could not sign in.');
    setPassword('');onSignedIn(d);
   }catch(err){setError((err as Error).message)}finally{setBusy(false)}
  }
  return <div className="pp-login-page">
   <div className="pp-login-copy">
-   <p className="pp-kicker"><Handshake/> Nirili partners</p>
+   <p className="pp-kicker"><Handshake/> {mobile?'PT-nirili':'Nirili partners'}</p>
    <h1>Work with Nirili<br/><em>in one place.</em></h1>
    <p>Guest houses and travel agencies book excursions, speedboat seats, buggy rides and rooms for their guests. Speedboat companies and buggy owners run their trips and board guests. Boat crew see their trips.</p>
   </div>
   <form className="pp-login" onSubmit={submit}>
    <h2>Sign in</h2>
-   <p className="pp-muted">Use the login Nirili or your operator gave you.</p>
+   <p className="pp-muted">{mobile?'Use your existing Nirili partner account.':'Use the login Nirili or your operator gave you.'}</p>
    <label>Username<input required autoComplete="username" autoCapitalize="none" maxLength={40} value={username} onChange={e=>setUsername(e.target.value)}/></label>
    <label>Password<input required type="password" autoComplete="current-password" maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>
    {error&&<p className="pp-error" role="alert">{error}</p>}
