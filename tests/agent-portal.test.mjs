@@ -485,3 +485,16 @@ test('partner partial payment is only credited after admin approval and cannot b
  const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
  assert.equal(mine.bookings[0].paidCents,2000);assert.equal(mine.bookings[0].balanceCents,2500);assert.equal(mine.paymentRequests[0].status,'Approved');
 });
+
+test('cash payment requests need no slip and are credited only once after admin confirmation',async()=>{
+ const s=setup();await s.createAgent();s.addTrip(TRIP);const {cookie}=await s.signIn();await s.book(cookie);
+ const body={action:'request-payment',id:crypto.randomUUID(),month:'2026-10',amountCents:1500,method:'Cash'};
+ const request=await s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,cookie));assert.equal(request.status,200,JSON.stringify(await request.clone().json()));
+ assert.equal(s.hotel.state.orders[0].excursionPayments,undefined);
+ const approve=()=>s.admin.PATCH(s.req('/api/partners','PATCH',{action:'resolve-payment',id:body.id,approve:true}));
+ assert.equal((await approve()).status,200);assert.equal((await approve()).status,200);
+ assert.equal(s.hotel.state.orders[0].excursionPayments.length,1);
+ assert.equal(s.hotel.state.orders[0].excursionPayments[0].method,'Cash');
+ const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
+ assert.equal(mine.bookings[0].balanceCents,3000);assert.equal(mine.paymentRequests[0].method,'Cash');
+});
