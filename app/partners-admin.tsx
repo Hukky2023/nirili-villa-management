@@ -55,6 +55,10 @@ export default function PartnersAdmin(){
   void send("POST",{action:"purge-legacy"},(d:any)=>"Removed "+d.accounts+" old login records, "+d.transport+" old boats/routes and "+d.buggies+" old buggies.");
  }
 
+ async function viewSlip(id:string){
+  try{const r=await fetch('/api/partners?paymentSlip='+encodeURIComponent(id),{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not load slip');const bytes=Uint8Array.from(atob(d.receipt),x=>x.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:d.type}));const a=document.createElement('a');a.href=url;a.download='payment-slip-'+id+(d.type==='application/pdf'?'.pdf':d.type==='image/png'?'.png':'.jpg');a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}catch(e){setMessage((e as Error).message);}
+ }
+ const payments:any[]=data?.paymentRequests||[];
  const partners:any[]=data?.partners||[];
  const requests=partners.flatMap(p=>(p.excursionBookings||[]).filter((b:any)=>b.cancelRequested).map((b:any)=>({...b,partnerName:p.name})));
  const tabs:Tab[]=data?.canEdit?["Partners","Monthly statement","Add partner"]:["Partners","Monthly statement"];
@@ -63,6 +67,7 @@ export default function PartnersAdmin(){
   <nav className="ws-tabs" aria-label="Partners">{tabs.map(t=><button key={t} className={tab===t?"active":""} onClick={()=>setTab(t)}>{t}{t==="Partners"&&requests.length>0&&<b>{requests.length}</b>}</button>)}</nav>
   {message&&<p className="ws-message" role="status">{message}</p>}
   {!data?<p>Loading partners…</p>:tab==="Partners"?<>
+   {data.canEdit&&payments.length>0&&<section className="ag-requests"><h2>Partner payment requests</h2>{payments.map(p=><article key={p.id}><div><strong>{p.agentName} · {usd(p.amountCents)} · {p.status}</strong><small>{p.month} · {p.createdAt.slice(0,10)} · {p.reference||'No reference'}</small>{p.reason&&<small>{p.reason}</small>}</div><div className="ws-actions"><button type="button" onClick={()=>void viewSlip(p.id)}>Download payment slip</button>{p.status==='Pending'&&<><button disabled={busy} onClick={()=>{if(window.confirm('Confirm bank receipt of '+usd(p.amountCents)+' from '+p.agentName+'?'))void send('PATCH',{action:'resolve-payment',id:p.id,approve:true},'Payment confirmed and balance updated.');}}>Confirm payment</button><button disabled={busy} className="ws-danger" onClick={()=>{const reason=window.prompt('Reason for rejecting payment');if(reason!==null)void send('PATCH',{action:'resolve-payment',id:p.id,approve:false,reason},'Payment rejected.');}}>Reject</button></>}</div></article>)}</section>}
    {requests.length>0&&<section className="ag-requests"><h2>Excursion cancellation requests</h2>{requests.map(b=><article key={b.ref}>
     <div><strong>{b.partnerName} · {b.excursion}</strong><small>{b.ref} · {b.date}{b.time?" "+b.time:""} · {b.guests} guests · {b.leadGuest}</small>{b.cancelRequest?.reason&&<small>Reason: {b.cancelRequest.reason}</small>}{b.paidCents>0&&<small>Already paid: {usd(b.paidCents)}</small>}</div>
     <div className="ws-actions"><button className="ws-danger" disabled={busy} onClick={()=>resolve(b.ref,true,b.partnerName)}><XCircle/> Cancel booking</button><button disabled={busy} onClick={()=>resolve(b.ref,false,b.partnerName)}><CheckCircle2/> Keep booking</button></div>

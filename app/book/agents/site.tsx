@@ -46,6 +46,7 @@ export function AgentExcursions(){
  const [tab,setTab]=useState<'book'|'bookings'|'schedules'>('book');
  const [items,setItems]=useState<Item[]>([]),[today,setToday]=useState(''),[surcharge,setSurcharge]=useState(0),[bookings,setBookings]=useState<Booking[]>([]);
  const [loadError,setLoadError]=useState('');
+ const [payments,setPayments]=useState<any[]>([]);
  const [scheduleChoice,setScheduleChoice]=useState<{id:string;date:string;itemId:string}|null>(null);
 
  const load=useCallback(async()=>{
@@ -53,7 +54,7 @@ export function AgentExcursions(){
    const r=await fetch('/api/agent-portal/bookings',{cache:'no-store'}),d:any=await r.json();
    if(r.status===401){setAgent(null);return;}
    if(!r.ok)throw Error(d.error||'Could not load your bookings.');
-   setAgent(d.agent);setItems(d.items||[]);setToday(d.today||'');setSurcharge(d.privateBoatSurchargeCents||0);setBookings(d.bookings||[]);setLoadError('');
+   setAgent(d.agent);setItems(d.items||[]);setToday(d.today||'');setSurcharge(d.privateBoatSurchargeCents||0);setBookings(d.bookings||[]);setPayments(d.paymentRequests||[]);setLoadError('');
   }catch(e){setLoadError((e as Error).message);setAgent(a=>a===undefined?null:a);}
  },[]);
  useEffect(()=>{void load();},[load]);
@@ -74,7 +75,7 @@ export function AgentExcursions(){
   {tab==='book'
    ?<BookingForm key={scheduleChoice?.id||'new'} scheduleChoice={scheduleChoice} agent={agent} items={items} today={today} surcharge={surcharge} onBooked={()=>void load()} onViewBookings={()=>setTab('bookings')}/>
    :tab==='schedules'?<PartnerSchedules onBook={choice=>{setScheduleChoice(choice);setTab('book');}}/>
-   :<Bookings agent={agent} bookings={bookings} today={today} onChanged={list=>setBookings(list)}/>}
+   :<Bookings agent={agent} bookings={bookings} today={today} onChanged={list=>setBookings(list)} payments={payments} onPayments={setPayments}/>}
  </div>;
 }
 
@@ -240,13 +241,28 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  </div>;
 }
 
-function Bookings({agent,bookings,today,onChanged}:{agent:Agent;bookings:Booking[];today:string;onChanged:(list:Booking[])=>void}){
+function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Agent;bookings:Booking[];today:string;onChanged:(list:Booking[])=>void;payments:any[];onPayments:(list:any[])=>void}){
  const [view,setView]=useState<'upcoming'|'past'|'cancelled'>('upcoming'),[query,setQuery]=useState('');
  const [busy,setBusy]=useState(''),[error,setError]=useState(''),[cancelling,setCancelling]=useState<Booking|null>(null),[reason,setReason]=useState('');
  const [editing,setEditing]=useState<EditableTrip|null>(null);
+ const [payOpen,setPayOpen]=useState(false),[payAmount,setPayAmount]=useState(''),[payFile,setPayFile]=useState<File|null>(null),[payRef,setPayRef]=useState(''),[payId,setPayId]=useState('');
  const month=today.slice(0,7);
  const thisMonth=bookings.filter(b=>b.date.startsWith(month)&&b.status!=='Cancelled'&&b.status!=='Declined');
  const owed=thisMonth.filter(b=>b.status==='Confirmed').reduce((s,b)=>s+b.netCents,0),paid=thisMonth.filter(b=>b.status==='Confirmed').reduce((s,b)=>s+b.paidCents,0);
+ const pendingPayment=payments.filter(p=>p.month===month&&p.status==='Pending').reduce((n,p)=>n+p.amountCents,0);
+ const payable=Math.max(0,owed-paid-pendingPayment);
+ async function requestPayment(e:React.FormEvent){
+  e.preventDefault();if(busy||!payFile)return;
+  const cents=Math.round(Number(payAmount)*100);
+  if(!Number.isSafeInteger(cents)||cents<=0||cents>payable||payFile.size>1048576){setError('Choose a valid amount and slip up to 1 MB.');return;}
+  setBusy('payment');setError('');
+  try{
+   const bytes=new Uint8Array(await payFile.arrayBuffer());let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
+   const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'request-payment',id:payId,amountCents:cents,month,receipt:btoa(binary),receiptType:payFile.type,receiptName:payFile.name,reference:payRef})});
+   const d=await r.json();if(!r.ok)throw Error(d.error||'Could not submit payment.');
+   onPayments(d.paymentRequests||[]);onChanged(d.bookings||[]);setPayOpen(false);
+  }catch(e){setError((e as Error).message);}finally{setBusy('');}
+ }
  const q=query.trim().toLowerCase();
  const shown=bookings.filter(b=>{
   const dead=b.status==='Cancelled'||b.status==='Declined';
@@ -275,6 +291,8 @@ function Bookings({agent,bookings,today,onChanged}:{agent:Agent;bookings:Booking
    <div><span>Owed to Nirili (confirmed)</span><strong>{money(owed)}</strong></div>
    <div><span>Still to settle</span><strong>{money(Math.max(0,owed-paid))}</strong></div>
   </div>
+  <div className="nh-step" style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-primary" disabled={payable<=0} onClick={()=>{setPayAmount('');setPayFile(null);setPayRef('');setPayId(crypto.randomUUID());setError('');setPayOpen(true);}}>Make payment</button><p>Pending verification: {money(pendingPayment)} · Available to request: {money(payable)}</p>{payments.length>0&&<details><summary>Payment request history</summary>{payments.map(p=><p key={p.id}>{p.month} · {money(p.amountCents)} · {p.status}{p.reason?' — '+p.reason:''}</p>)}</details>}</div>
+  {payOpen&&<div className="nh-agent-dialog" role="dialog" aria-modal="true" aria-label="Make payment"><div style={{maxHeight:'90vh',overflowY:'auto'}}><h3>Make payment</h3><p>Outstanding {money(Math.max(0,owed-paid))} · Pending {money(pendingPayment)}</p><form className="nh-transfer-form" onSubmit={requestPayment}><label>Amount paid (USD)<input required type="number" min="0.01" max={(payable/100).toFixed(2)} step="0.01" value={payAmount} onChange={e=>setPayAmount(e.target.value)}/></label><button type="button" onClick={()=>setPayAmount((payable/100).toFixed(2))}>Pay full available balance</button><label>Bank transfer slip (JPG, PNG, PDF; max 1 MB)<input required type="file" accept="image/jpeg,image/png,application/pdf" onChange={e=>setPayFile(e.target.files?.[0]||null)}/></label><label>Transfer reference (optional)<input maxLength={120} value={payRef} onChange={e=>setPayRef(e.target.value)}/></label><p>Balance is reduced only after Nirili verifies your payment.</p>{error&&<p role="alert">{error}</p>}<footer><button type="button" disabled={!!busy} onClick={()=>setPayOpen(false)}>Close</button><button type="submit" disabled={!!busy}>{busy?'Sending…':'Send payment request'}</button></footer></form></div></div>}
   <div className="nh-agent-filters">
    <div role="group" aria-label="Show bookings">
     {(['upcoming','past','cancelled'] as const).map(v=><button type="button" key={v} aria-pressed={view===v} onClick={()=>setView(v)}>{v[0].toUpperCase()+v.slice(1)}</button>)}

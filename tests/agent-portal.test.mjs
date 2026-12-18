@@ -473,3 +473,15 @@ test('partners can edit their own confirmed excursion and date changes return to
  r=await patch({...body,date:'2026-10-04'});assert.equal(r.status,200,JSON.stringify(await r.clone().json()));
  assert.equal(s.hotel.state.orders[0].approvalStatus,'Pending');assert.equal(s.hotel.state.orders[0].scheduleId,undefined);
 });
+
+test('partner partial payment is only credited after admin approval and cannot be credited twice',async()=>{
+ const s=setup();await s.createAgent();s.addTrip(TRIP);const {cookie}=await s.signIn();await s.book(cookie);
+ const body={action:'request-payment',id:crypto.randomUUID(),month:'2026-10',amountCents:2000,receipt:btoa('%PDF-1.4 test receipt'),receiptType:'application/pdf',receiptName:'slip.pdf'};
+ const post=await s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,cookie));assert.equal(post.status,200,JSON.stringify(await post.clone().json()));
+ assert.equal(s.hotel.state.orders[0].excursionPayments,undefined);
+ const approve=()=>s.admin.PATCH(s.req('/api/partners','PATCH',{action:'resolve-payment',id:body.id,approve:true}));
+ assert.equal((await approve()).status,200);assert.equal((await approve()).status,200);
+ assert.equal(s.hotel.state.orders[0].excursionPayments.length,1);
+ const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
+ assert.equal(mine.bookings[0].paidCents,2000);assert.equal(mine.bookings[0].balanceCents,2500);assert.equal(mine.paymentRequests[0].status,'Approved');
+});

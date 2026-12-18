@@ -1,3 +1,4 @@
+import {paymentRequests,paymentSlip,resolvePartnerPayment} from '../../../lib/partner-excursion-payments';
 import {currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
 import {islandToday} from '../../../lib/guest-catalog';
 import {loadStays} from '../../../lib/stays';
@@ -29,6 +30,13 @@ export async function GET(r:Request){
  const user=await currentUser();
  if(!canView(user))return denied();
  try{
+  const slipId=new URL(r.url).searchParams.get('paymentSlip');
+  if(slipId){
+   if(user?.role!=='admin')return adminOnly();
+   const {state}=await loadStays(),slip=await paymentSlip(state,slipId);
+   if(!slip)return Response.json({error:'Slip not found.'},{status:404,headers});
+   return Response.json(slip,{headers});
+  }
   if(new URL(r.url).searchParams.get('purpose')==='excursion-booking'){
    const partners=(await loadPartners()).map(r=>r.partner).filter(p=>p.active&&p.permissions.includes('excursions')).map(p=>({id:p.id,name:p.name,email:p.email,phone:p.phone,pickup:p.pickup,excursionDiscountPercent:p.excursionDiscountPercent}));
    return Response.json({partners},{headers});
@@ -51,7 +59,7 @@ export async function GET(r:Request){
     buggies:buggies?ownerBuggies(hotel,p.id).map((b:any)=>({id:b.id,name:b.name,capacity:b.capacity,status:b.status,driver:b.driver||''})):[],
     buggyStatement:buggies?buggyStatement(hotel,p,month):null};
   });
-  return Response.json({month,today,partners,canEdit:user?.role==='admin'},{headers});
+  return Response.json({month,today,partners,paymentRequests:user?.role==='admin'?paymentRequests(hotel):[],canEdit:user?.role==='admin'},{headers});
  }catch(e){return Response.json({error:e instanceof Error?e.message:'Could not load partners.'},{status:400,headers});}
 }
 
@@ -92,6 +100,13 @@ export async function PATCH(r:Request){
  if(!canView(user)||!sameOrigin(r))return denied();
  try{
   const body:Record<string,any>=await r.json();
+  if(body.action==='resolve-payment'){
+   if(user?.role!=='admin')return adminOnly();
+   const {state,revision}=await loadStays();
+   resolvePartnerPayment(state,String(body.id||''),body.approve===true,actor(user),body.reason);
+   if(!await saveStayAccess(state,revision,'partners:payment'))return Response.json({error:'Balance changed. Refresh and retry.'},{status:409,headers});
+   return Response.json({ok:true},{headers});
+  }
   if(body.action==='resolve-cancel'){
    const {state,revision}=await loadStays();
    resolveAgentCancelRequest(state,String(body.ref||''),body.approve===true,actor(user));

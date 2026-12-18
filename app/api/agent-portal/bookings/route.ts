@@ -1,3 +1,4 @@
+import {paymentRequests,paymentBalance,submitPartnerPayment} from '../../../../lib/partner-excursion-payments';
 import {editPartnerExcursion} from '../../../../lib/partner-excursion-edit';
 import {createGuestInvite,readGuestInvite,submitGuestInvite} from '../../../../lib/agent-guest-invite';
 import {limit,sameOrigin} from '../../../../lib/auth';
@@ -22,7 +23,7 @@ export async function GET(r:Request){
   if(new URL(r.url).searchParams.get('view')==='schedules')return Response.json({schedules:await partnerAvailableSchedules()},{headers});
   const [options,{state}]=await Promise.all([excursionBookingOptions(),loadStays()]);
   const items=options.items.map((item:any)=>({...item,netCents:netPriceCents(item.cents,agent.discountPercent)}));
-  return Response.json({...options,items,agent:publicAgent(agent),bookings:agentBookingSummaries(state,agent.id)},{headers});
+  return Response.json({...options,items,agent:publicAgent(agent),bookings:agentBookingSummaries(state,agent.id),paymentRequests:paymentRequests(state,agent.id)},{headers});
  }catch{return Response.json({error:'Could not load your bookings. Please retry.'},{status:503,headers});}
 }
 
@@ -34,6 +35,16 @@ export async function POST(r:Request){
  if(body.action==='create-invite'){try{return await createGuestInvite(r,body);}catch(e){return Response.json({error:(e as Error).message},{status:400,headers});}}
  const agent=await agentFromRequest(r).catch(()=>null);
  if(!agent)return signedOut();
+ if(body.action==='request-payment'){
+  try{
+   if(!await limit('agent-payment:'+agent.id,12,3600000))return Response.json({error:'Too many payment requests.'},{status:429,headers});
+   const {state,revision}=await loadStays();
+   const p=await submitPartnerPayment(state,agent,body);
+   if(!await saveStayAccess(state,revision,'agent:'+agent.id))return Response.json({error:'Balance changed. Retry the payment request.'},{status:409,headers});
+   try{await emitAdminNotification({id:'agent-payment:'+p.id,type:'excursion',title:'Partner payment verification requested',detail:agent.name+' · USD '+(p.amountCents/100).toFixed(2),ref:p.id,url:'/home'});}catch{}
+   return Response.json({ok:true,paymentRequests:paymentRequests(state,agent.id),bookings:agentBookingSummaries(state,agent.id)},{headers});
+  }catch(e){return Response.json({error:(e as Error).message},{status:400,headers});}
+ }
  const result=await createExcursionBooking(body,{
   source:AGENT_SOURCE,createdBy:by(agent),savedBy:'agent:'+agent.id,
   autoConfirm:agent.autoConfirm,guestContactRequired:false,guestEmail:true,guestManageLink:false,
