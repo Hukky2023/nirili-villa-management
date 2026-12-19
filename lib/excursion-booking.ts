@@ -1,6 +1,5 @@
-import {readExcursionSchedulesPrimary} from './supabase-bridge';
+import {planDatedPackage,schedulesForDate} from './dated-package-schedules';
 import {isManualExcursionSchedule} from './manual-excursion-schedule';
-import {authDb} from './auth';
 import {buildExcursionManifest} from './excursion-manifest';
 import {loadStays} from './stays';
 import {saveStayAccess} from './stay-login';
@@ -12,7 +11,7 @@ import {isRomanticBeachDinner,ROMANTIC_BEACH_DINNER_SERVICE} from './excursion-s
 import {PRIVATE_BOAT_SURCHARGE_CENTS,isSnorkelingTrip,planSpecialPackageSchedules,scheduleCanServeRequest,scheduleMatchRank,specialPackageCoverage,suggestedTripWindow} from './excursion-operations';
 import {createExcursionManageToken,excursionManageUrl} from './excursion-manage';
 import {sendExternalExcursionBookedEmail,type ExcursionMail} from './excursion-email';
-import {buildSpecialPackageOrders} from './special-package-booking';
+import {buildSpecialPackageOrders,checkedPackageDates,packageSelection} from './special-package-booking';
 import {emitAdminNotification} from './admin-notifications';
 
 // One booking engine for every channel that books excursions on behalf of a guest who is not
@@ -36,7 +35,6 @@ export type ExcursionBookingChannel={
 };
 export type ExcursionBookingResult={status:number;body:any};
 
-const prefix='excursion-schedule:';
 const phonePattern=/^\+[1-9]\d{7,14}$/;
 const emailPattern=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const normal=(value:any)=>String(value||'').trim().replace(/\s+/g,' ').toLowerCase();
@@ -90,13 +88,6 @@ function candidateLoad(schedule:any,allSchedules:any[],orders:any[]){
  return {capacity,confirmedPax,remaining:Math.max(0,capacity-confirmedPax)};
 }
 const shiftDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
-async function schedulesForDate(date:string){
- const primary=await readExcursionSchedulesPrimary(date);
- if(primary.length)return primary.sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time))||String(a.name).localeCompare(String(b.name)));
- const rows=await authDb().prepare('SELECT payload FROM operation_records WHERE key LIKE ?').bind(prefix+date+':%').all<any>();
- return (rows.results||[]).map((row:any)=>JSON.parse(row.payload)).sort((a:any,b:any)=>String(a.time).localeCompare(String(b.time))||String(a.name).localeCompare(String(b.name)));
-}
-
 // Public-safe partner schedule summary: never return orders, guest names or crew records.
 export async function partnerAvailableSchedules(){
  const today=islandToday();
@@ -140,7 +131,9 @@ export async function excursionBookingOptions(){
 
 export async function createExcursionBooking(body:any,channel:ExcursionBookingChannel):Promise<ExcursionBookingResult>{
  try{
-  const token=String(body.token||''),menuItemId=String(body.menuItemId||'').slice(0,100),date=String(body.date||'');
+  const token=String(body.token||''),menuItemId=String(body.menuItemId||'').slice(0,100);
+  const packageDates=menuItemId==='special-package'&&body.packageDates!==undefined?checkedPackageDates(body.packageDates,islandToday()):undefined;
+  const date=packageDates?packageSelection(packageDates).date:String(body.date||'');
   const leadGuest=safeText(body.guest,100)||safeText(Array.isArray(body.guestNames)?body.guestNames[0]:'',100),phone=cleanPhone(body.phone),email=safeText(body.email,254).toLowerCase(),hotel=safeText(body.hotel,150)||safeText(channel.defaultPickup,150),externalRoom=safeText(body.externalRoom,50);
   const groupName=safeText(body.groupName,100),notes=safeText(body.notes,1000);
   if(!/^[a-f0-9-]{20,80}$/i.test(token))throw Error('Refresh the excursion page and try again.');
@@ -205,20 +198,8 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
    return {status:201,body:{ok:true,booking:{id,manageUrl:manageUrl,email:emailResult,status:'Pending',requiresApproval:true,requiresScheduling:false,date,quotedCents}}};
   }
 
-  if(item.id==='special-package'&&privateBoatRequested){
-   const packageBase={...common,privateBoatRequested:true,privateBoatSurchargeCents,source:channel.source};
-   const built=buildSpecialPackageOrders({base:packageBase,totalCents:quotedCents,plan:null,resources:excursionResources(state),sourceDate:date,pendingPrivateBoat:true});
-   state.orders.push(...built.orders);
-   const saved=await saveStayAccess(state,revision,channel.savedBy);
-   if(!saved)return {status:409,body:{error:'Another booking was saved at the same time. Please submit again.'}};
-   const packageSegments=built.orders.map((order:any)=>({id:order.id,name:order.packageSegmentName,date:order.date,time:order.time||'',endTime:order.endTime||'',status:'Pending',matchedScheduleName:order.matchedScheduleName||''}));
-   const emailResult=await sendMail({email,guest:leadGuest,reference:built.packageGroupId,excursion:item.name,date,time:'',quantity:mix.total,quotedCents,hotel,manageToken,status:'Pending',packageSegments});
-   await notifyNew(built.packageGroupId,'Pending');
-   return {status:201,body:{ok:true,booking:{id:built.packageGroupId,manageUrl:manageUrl,email:emailResult,status:'Pending',requiresApproval:true,requiresScheduling:true,date,quotedCents,privateBoatRequested:true,packageSegments}}};
-  }
-
   // Private boats need a dedicated vessel/crew assignment.
-  if(privateBoatRequested){
+  if(privateBoatRequested&&item.id!=='special-package'){
    const fallback=suggestedTripWindow(item.scheduleName||item.name);
    state.orders.push({...common,cents:0,time:'',preferredTime:fallback.time,preferredEndTime:fallback.endTime,status:'Awaiting scheduling',approvalStatus:'Pending',seatRequest:item.id!=='special-package',unscheduledRequest:true,autoConfirmed:false,guestNotified:false});
    const saved=await saveStayAccess(state,revision,channel.savedBy);
@@ -229,23 +210,31 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
   }
 
   if(item.id==='special-package'){
-   const packageCandidates:any[]=[];
-   for(let offset=0;offset<7;offset++){
-    const candidateDate=shiftDate(date,offset);
+   const resources=excursionResources(state);
+   let plan:any[]|null=null;
+   if(channel.autoConfirm&&!privateBoatRequested){
+    if(packageDates)plan=await planDatedPackage(packageDates,mix.total,state,resources);
+    else{
+     // Backwards compatibility for clients that only send a package start date.
+     const packageCandidates:any[]=[];
+     for(let offset=0;offset<7;offset++){
+      const candidateDate=shiftDate(date,offset);
 
-    const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
-    for(const schedule of daySchedules){
-     if(normal(schedule.name)==='special package')continue;
-     if(!specialPackageCoverage(schedule.name).length)continue;
-     const load=candidateLoad(schedule,daySchedules,state.orders);
-     if(load.remaining<mix.total)continue;
-     packageCandidates.push({...schedule,date:candidateDate,endTime:schedule.endTime||suggestedTripWindow(schedule.name).endTime,remaining:load.remaining});
+      const daySchedules=(await schedulesForDate(candidateDate)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+      for(const schedule of daySchedules){
+       if(normal(schedule.name)==='special package')continue;
+       if(!specialPackageCoverage(schedule.name).length)continue;
+       const load=candidateLoad(schedule,daySchedules,state.orders);
+       if(load.remaining<mix.total)continue;
+       packageCandidates.push({...schedule,date:candidateDate,endTime:schedule.endTime||suggestedTripWindow(schedule.name).endTime,remaining:load.remaining});
+      }
+     }
+     plan=planSpecialPackageSchedules(packageCandidates,mix.total);
     }
    }
-   const plan=channel.autoConfirm?planSpecialPackageSchedules(packageCandidates,mix.total):null;
-   const resources=excursionResources(state);
-   const built=buildSpecialPackageOrders({base:{...common,source:channel.source},totalCents:quotedCents,plan,resources,sourceDate:date});
+   const built=buildSpecialPackageOrders({base:{...common,source:channel.source},totalCents:quotedCents,plan,resources,sourceDate:date,packageDates,pendingPrivateBoat:privateBoatRequested});
    state.orders.push(...built.orders);
+   built.orders.sort((a:any,b:any)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
    const saved=await saveStayAccess(state,revision,channel.savedBy);
    if(!saved)return {status:409,body:{error:'Another booking was saved at the same time. Please submit again.'}};
    const packageSegments=built.orders.map((order:any)=>({id:order.id,name:order.packageSegmentName,date:order.date,time:order.time||'',endTime:order.endTime||'',status:order.approvalStatus==='Approved'?'Confirmed':'Pending',matchedScheduleName:order.matchedScheduleName||''}));
@@ -253,7 +242,7 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
    const first=built.orders[0];
    const emailResult=await sendMail({email,guest:leadGuest,reference:built.packageGroupId,excursion:item.name,date:first?.date||date,time:first?.time||'',quantity:mix.total,quotedCents,hotel,manageToken,status:allConfirmed?'Confirmed':'Pending',packageSegments});
    await notifyNew(built.packageGroupId,allConfirmed?'Confirmed':'Pending',first?.time||'');
-   return {status:201,body:{ok:true,booking:{id:built.packageGroupId,manageUrl:manageUrl,email:emailResult,status:allConfirmed?'Confirmed':'Pending',requiresApproval:!allConfirmed,requiresScheduling:!allConfirmed,date:first?.date||date,time:first?.time||'',quotedCents,packageSegments}}};
+   return {status:201,body:{ok:true,booking:{id:built.packageGroupId,manageUrl:manageUrl,email:emailResult,status:allConfirmed?'Confirmed':'Pending',requiresApproval:!allConfirmed,requiresScheduling:!allConfirmed,privateBoatRequested,date:first?.date||date,time:first?.time||'',quotedCents,packageSegments}}};
   }
 
   const allSchedules=(await schedulesForDate(date)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));

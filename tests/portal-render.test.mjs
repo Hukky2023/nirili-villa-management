@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createElement as h} from 'react';
 import {renderToStaticMarkup as render} from 'react-dom/server';
+import * as packages from '../lib/special-package-booking.ts';
 import * as filters from '../lib/portal-filters.ts';
 
 const require=createRequire(import.meta.url),ts=require('typescript');
@@ -15,6 +16,8 @@ function components(name,lang='en'){
   assert.deepEqual(result.diagnostics.map(d=>d.messageText),[]);
   const mod={exports:{}};
   new Function('require','module','exports',result.outputText)(id=>{
+    if(id==='../lib/special-package-booking')return packages;
+    if(id==='./package-trip-dates.css')return {};
     if(id==='../lib/portal-filters')return filters;
     if(id==='./ui-language')return {useLanguage:()=>lang};
     return require(id);
@@ -44,4 +47,14 @@ test('guest copy controls render in every supported language and omit empty refe
     assert.match(markup,/role="status">[^<]+</);
     assert.match(render(h(PortalTools)),/nv-skip/);
   }
+});
+test('Special Package renders three labelled, required dates with stay limits',()=>{
+ const Fields=components('package-trip-dates').default;
+ const markup=render(h(Fields,{minimum:'2030-01-01',checkout:'2030-01-09',change:()=>assert.fail(),
+  value:{'shark-turtle':'2030-01-07','sandbank-coral':'2030-01-03','dolphin-fishing':'2030-01-06'}}));
+ assert.equal(markup.match(/type="date"/g)?.length,3);
+ assert.equal(markup.match(/required=""/g)?.length,3);
+ assert.equal(markup.match(/min="2030-01-01"/g)?.length,3);
+ assert.equal(markup.match(/max="2030-01-08"/g)?.length,3);
+ assert.match(markup,/Shark Snorkeling.*Turtle Snorkeling.*2030-01-07.*Sandbank.*Coral Garden.*2030-01-03.*Dolphin Watching.*Fishing with Dinner.*2030-01-06/);
 });

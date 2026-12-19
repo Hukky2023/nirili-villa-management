@@ -51,3 +51,24 @@ test('private Special Package is still split into separate pending legs',()=>{
  assert.equal(built.orders.every(o=>o.privateBoatRequested===true),true);
  assert.equal(built.orders.some(o=>o.name==='Special Package'),false);
 });
+
+import {checkedPackageDates,packageSelection,packageItinerary} from '../lib/special-package-booking.ts';
+const dates={'shark-turtle':'2026-10-12','sandbank-coral':'2026-10-01','dolphin-fishing':'2026-10-08'};
+test('the three dates remain attached to their own pairs, even out of order',()=>{
+ const input=checkedPackageDates(dates,'2026-10-01');
+ assert.equal(packageSelection(input).date,'2026-10-01');
+ const {orders}=buildSpecialPackageOrders({base:{...base,publicQuotedCents:44000},packageDates:input,sourceDate:'2026-10-01',totalCents:39600});
+ assert.equal(orders.length,3);
+ assert.equal(new Set(orders.map(o=>o.packageGroupId)).size,1);
+ assert.deepEqual(orders.map(o=>o.date),Object.values(dates));
+ assert.deepEqual(orders.map(o=>o.packageCoverage),[['shark','turtle'],['sandbank','coral garden'],['dolphin','fishing']]);
+ assert.deepEqual(orders.map(o=>o.scheduleName),packageItinerary(input).map(t=>t.name));
+ assert.ok(orders.every(o=>o.approvalStatus==='Pending'&&o.cents===0));
+ assert.equal(orders.reduce((sum,o)=>sum+o.publicQuotedCents,0),44000);
+ assert.equal(orders.reduce((sum,o)=>sum+o.quotedCents,0),39600);
+});
+test('a missing, impossible, past or checkout date cannot create a package',()=>{
+ for(const input of [null,[],{}, {...dates,other:'2026-10-02'},...['','2026-09-30','2026-02-30','2026-10-13','2026-11-01',null,1].map(d=>({...dates,'sandbank-coral':d}))])
+  assert.throws(()=>checkedPackageDates(input,'2026-10-01','2026-10-13'));
+ assert.throws(()=>checkedPackageDates({...dates,'sandbank-coral':'2026-11-31'},'2026-10-01'));
+});
