@@ -1,6 +1,6 @@
 import {authDb,currentUser,sameOrigin} from '../../../lib/auth';
 import {stayKey} from '../../../lib/stays';
-import {mirrorHotelState,mirrorLegacyAccounts,mirrorOperationalSnapshot,readOperationalRecordPrimary,readStayRevisionPrimary,supabaseBridgeConfigured,supabaseBridgeHealth} from '../../../lib/supabase-bridge';
+import {mirrorHotelState,backfillMissingAccounts,mirrorOperationalSnapshot,readOperationalRecordPrimary,readStayRevisionPrimary,supabaseBridgeConfigured,supabaseBridgeHealth} from '../../../lib/supabase-bridge';
 
 const headers={'Cache-Control':'no-store'};
 async function localRevision(){
@@ -35,7 +35,7 @@ export async function POST(request:Request){
     }
     stage='accounts';
     const accounts=(await db.prepare('SELECT * FROM accounts').all<any>()).results;
-    const mirroredAccounts=await mirrorLegacyAccounts(accounts);
+    const accountSummary=await backfillMissingAccounts(accounts);
     stage='operations';
     const ops=await mirrorOperationalSnapshot(db);
     stage='hotel';
@@ -51,9 +51,9 @@ export async function POST(request:Request){
     stage='hotel-projections';
     await mirrorHotelState(state);
     const status=await revisions();
-    console.info('Booking synchronization completed',status);
+    console.info('Booking synchronization completed',{...status,accountConflicts:accountSummary.conflicts,operations:ops.operations});
     return Response.json({
-      ok:true,hotel:status,accounts:mirroredAccounts,bookings:state.stays.length,rooms:state.rooms.length,
+      ok:true,hotel:status,accounts:accountSummary.inserted,accountSummary,bookings:state.stays.length,rooms:state.rooms.length,
       operations:ops.operations,excursionSchedules:ops.schedules,restaurantBills:ops.bills,transport:ops.transport
     },{headers});
   }catch(error:any){

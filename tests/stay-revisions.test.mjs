@@ -136,7 +136,7 @@ test('admin sync advances only an older mirror, exposes no guest data and refuse
  const sync=load('app/api/supabase-sync/route',{
   auth:{authDb:()=>f.db,currentUser:async()=>({role}),sameOrigin:()=>origin},stays:{stayKey:key},
   'supabase-bridge':{...f.bridge,readStayRevisionPrimary:async()=>f.primary.revision,
-   supabaseBridgeHealth:async()=>({reachable:true}),mirrorLegacyAccounts:async()=>0,
+   supabaseBridgeHealth:async()=>({reachable:true}),backfillMissingAccounts:async()=>({inserted:0,conflicts:0,existing:0}),
    mirrorOperationalSnapshot:async()=>{calls++;return {operations:0,bills:0,schedules:0,transport:false};}}
  });
  assert.equal((await sync.GET()).status,403);assert.equal((await sync.POST(request({}))).status,403);
@@ -153,4 +153,28 @@ test('a concurrent primary edit survives a local transaction failure',async()=>{
  const f=fixture();f.db.batch=async()=>{f.primary.payload.stays[0].payments.push({id:'concurrent',cents:500});f.primary.revision++;throw Error('failed');};
  const res=await f.checkIn();assert.equal(res.status,400);assert.match((await res.json()).error,/Verify guest access/);
  assert.equal(f.primary.payload.stays[0].payments.at(-1).id,'concurrent');assert.equal(f.localRow().revision,8);
+});
+test('existing account ID, username and email stay untouched while unrelated accounts are backfilled',async()=>{
+ const saved=[],fetch=async(url,init)=>{
+  if(init.method!=='POST'){
+   const params=new URL(url).searchParams;
+   assert.equal(params.get('select'),'id,username,email');
+   return Response.json(Number(params.get('offset'))?[]:[{id:'existing',username:'Taken',email:'owner@example.invalid'}]);
+  }
+  assert.match(init.headers.get('prefer'),/ignore-duplicates/);
+  const batch=JSON.parse(init.body);
+  assert(!batch.some(row=>['existing','user-collision','email-collision'].includes(row.id)));
+  if(batch.some(row=>row.id==='race'))return Response.json({code:'23505',message:'duplicate'},{status:409});
+  saved.push(...batch.map(row=>row.id));return new Response(null,{status:201});
+ };
+ const api=load('lib/supabase-bridge',{'cloudflare:workers':{env:{SUPABASE_SECRET_KEY:'test-only'}}},fetch);
+ const row=id=>({id,username:id,name:'Sample',role:'guest',active:1});
+ const result=await api.backfillMissingAccounts([row('existing'),{...row('user-collision'),username:'taken'},
+  {...row('email-collision'),email:'Owner@example.invalid'},row('new'),row('race'),row('other')]);
+ assert.deepEqual(saved,['new','other']);assert.deepEqual(result,{inserted:2,existing:1,conflicts:3});
+});
+test('a non-conflict response from the account store still fails synchronization',async()=>{
+ const api=load('lib/supabase-bridge',{'cloudflare:workers':{env:{SUPABASE_SECRET_KEY:'test-only'}}},
+  async(url,init)=>init.method==='POST'?Response.json({code:'42501',message:'permission denied'},{status:403}):Response.json([]));
+ await assert.rejects(api.backfillMissingAccounts([{id:'id',name:'Example',username:'example',role:'guest'}]),/permission denied/);
 });
