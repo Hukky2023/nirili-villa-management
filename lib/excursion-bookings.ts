@@ -44,7 +44,7 @@ export function toConfirmedExcursionBooking(
   resources: {vessels: any[]; crew: any[]}, paid: boolean,
 ): ConfirmedExcursionBooking {
   const stored = order.schedule || {};
-  const historical = ['departed', 'completed'].includes(normal(order.status));
+  const historical = ['departed', 'completed', 'guests boarded', 'guests boarded & departed', 'arrived', 'arrived & completed'].includes(normal(order.status));
   const current = historical ? null : liveSchedule;
   const assignment = current && !order.separateVessel ? current : stored;
   const vesselId = order.separateVessel ? order.overflowVesselId || stored.vesselId : assignment.vesselId;
@@ -67,7 +67,7 @@ export function toConfirmedExcursionBooking(
     const fallbackCategories = Array.isArray(order.guestCategories) ? order.guestCategories : [];
     let ageCategory = text(saved?.ageCategory) || text(fallbackCategories[index]);
     if (!['adult','child','infant'].includes(ageCategory)) {
-      const adults = Math.max(0, Math.trunc(Number(order.adults) || 0));
+      const adults = Math.max(0, Math.trunc(Number.isFinite(Number(order.adults)) ? Number(order.adults) : guestCount));
       const children = Math.max(0, Math.trunc(Number(order.children) || 0));
       ageCategory = index < adults ? 'adult' : index < adults + children ? 'child' : 'infant';
     }
@@ -92,7 +92,7 @@ export function toConfirmedExcursionBooking(
     infants: Number.isFinite(Number(order.infants)) ? Math.max(0, Math.trunc(Number(order.infants))) : 0,
     totalCents: Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0,
     paymentStatus: paid ? 'Paid' : 'Unpaid',
-    tripStatus: romanticDinner ? 'Dinner confirmed' : combinedTripStatus(text(liveSchedule?.tripStatus) || (historical ? (normal(order.status) === 'completed' ? 'Completed' : 'Departed') : 'Excursion scheduled')),
+    tripStatus: romanticDinner ? 'Dinner confirmed' : combinedTripStatus(historical ? text(order.status) : text(liveSchedule?.tripStatus) || 'Excursion scheduled'),
     vessel: romanticDinner ? 'Not required' : text(vessel?.name) || text(assignment.vessel) || 'Not assigned',
     crew: romanticDinner ? [] : crew, separateVessel: !!order.separateVessel, privateBoatRequested: !!order.privateBoatRequested, privateBoatSurchargeCents: Math.max(0,Number(order.privateBoatSurchargeCents)||0), buggyRequested: inhouse ? true : !!order.buggyRequested, buggyRoundTrip: !!order.buggyRoundTrip, serviceType: text(order.serviceType),
     notes: text(order.notes), source: text(order.source),

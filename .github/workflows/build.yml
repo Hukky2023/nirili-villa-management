@@ -98,3 +98,31 @@ jobs:
       - name: Excursion timetable and guest-list consistency regression tests
         run: node --test tests/excursion-trip-counts.test.cjs
 
+
+      - name: Additional verification - tests/booking-manage.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/booking-manage.test.mjs
+      - name: Additional verification - tests/excursion-bookings.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-bookings.test.cjs
+      - name: Additional verification - tests/excursion-crew.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-crew.test.cjs
+      - name: Additional verification - tests/excursion-extra-vessels.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-extra-vessels.test.mjs
+      - name: Additional verification - tests/excursion-guides.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-guides.test.cjs
+      - name: Additional verification - tests/excursion-manifest.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-manifest.test.cjs
+      - name: Additional verification - tests/excursion-schedule-capacity.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-schedule-capacity.test.cjs
+      - name: Additional verification - tests/excursion-vessels.test.cjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/excursion-vessels.test.cjs
+      - name: Additional verification - tests/security-access.test.mjs
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types --test tests/security-access.test.mjs
