@@ -110,7 +110,11 @@ async function sb(path:string,init:RequestInit={},kind:'secret'|'publishable'='s
   const response=await fetch(cfg.url+path,{...init,headers});
   const text=await response.text();
   let body:any=null;try{body=text?JSON.parse(text):null}catch{body=text}
-  if(!response.ok)throw Error(body?.msg||body?.message||body?.error_description||body?.error||('Supabase request failed ('+response.status+')'));
+  if(!response.ok){
+    const error=Error(body?.msg||body?.message||body?.error_description||body?.error||('Supabase request failed ('+response.status+')'));
+    const code=/^(?:[A-Z0-9]{5}|PGRST[0-9]{3})$/.test(body?.code)?body.code:String(response.status);
+    throw Object.assign(error,{syncCode:code,syncTable:path.match(/^\/rest\/v1\/([a-z_]+)/)?.[1]});
+  }
   return body;
 }
 
@@ -244,25 +248,78 @@ export async function mirrorLegacyAccounts(rows:LegacyAccountRow[]){
   return values.length;
 }
 
-export async function mirrorOperationalSnapshot(records:any[],bills:any[]){
-  if(!supabaseBridgeConfigured())return {operations:0,schedules:0,bills:0,transport:false};
-  const now=new Date().toISOString(),batch=crypto.randomUUID();
-  const parse=(value:any)=>{if(typeof value!=='string')return value??{};try{return JSON.parse(value||'{}')}catch{return value}};
-  const [currentOps,currentBills,restaurantOrders]=await Promise.all([
-    restSelect('operational_records','select=key,revision'),
-    restSelect('restaurant_bills','select=key,revision'),
-    readRestaurantOrdersPrimary()
-  ]);
-  const opRevisions=new Map((currentOps||[]).map((row:any)=>[String(row.key),Number(row.revision)||0]));
-  const billRevisions=new Map((currentBills||[]).map((row:any)=>[String(row.key),Number(row.revision)||0]));
-  const opRows=(records||[]).map((record:any)=>{
-    const key=String(record.key),revision=Number(record.revision)||0;
-    let payload=parse(record.payload);
-    if(key==='hotel-stays-v1')payload=mergeRestaurantOrdersIntoHotelState(payload,restaurantOrders);
-    return {key,payload,revision,updated_by:record.updated_by||null,synced_at:now,sync_batch_id:batch};
-  }).filter((row:any)=>row.key&&!row.key.startsWith('credential:')&&(!opRevisions.has(row.key)||row.revision>(opRevisions.get(row.key)||0)));
-  await restUpsert('operational_records',opRows,'key');
+type SyncTable='operational_records'|'restaurant_bills';
+type SnapshotKey={key:string;revision:number;bytes:number};
 
+// Fetch only metadata until a key actually needs copying. A single unbounded
+// read of the D1 operation table can exceed both D1 result and Worker memory limits.
+async function primaryRevisions(table:SyncTable){
+  const revisions=new Map<string,number>();
+  let offset=0;
+  for(;;){
+    const rows=await restSelect(table,'select=key,revision&order=key.asc&limit=500&offset='+offset);
+    if(!rows.length)return revisions;
+    for(const row of rows)revisions.set(String(row.key),Number(row.revision));
+    offset+=rows.length;
+  }
+}
+
+export async function mirrorOperationalSnapshot(db:typeof env.DB){
+  const counts={operations:0,schedules:0,bills:0,transport:false};
+  if(!supabaseBridgeConfigured())return counts;
+  const batch=crypto.randomUUID();
+  for(const table of ['operational_records','restaurant_bills'] as const){
+    const localTable=table==='operational_records'?'operation_records':'restaurant_bills';
+    const filter=table==='operational_records'?" WHERE key NOT LIKE 'credential:%' AND key NOT LIKE 'internal:%' AND key<>'hotel-stays-v1'":'';
+    const [local,remote]=await Promise.all([
+      db.prepare('SELECT key,revision,length(CAST(payload AS BLOB)) AS bytes FROM '+localTable+filter+' ORDER BY key').all<SnapshotKey>(),
+      primaryRevisions(table)
+    ]);
+    const pending=local.results.filter(row=>!remote.has(row.key)||Number(row.revision)>remote.get(row.key)!);
+    for(let i=0;i<pending.length;){
+      const page:SnapshotKey[]=[];
+      let size=0;
+      while(i<pending.length&&page.length<40&&(!page.length||size+pending[i].bytes<=4_000_000)){
+        size+=Number(pending[i].bytes);page.push(pending[i++]);
+      }
+      // Recheck local revisions as part of this read. Later changes are left
+      // for the next pass rather than mixed into a snapshot already in flight.
+      const query='SELECT key,payload,revision,updated_by FROM '+localTable+' WHERE (key,revision) IN (VALUES '+page.map(()=>'(?,?)').join(',')+')';
+      const records=(await db.prepare(query).bind(...page.flatMap(row=>[row.key,row.revision])).all<any>()).results;
+      const rows=records.map((row:any)=>{
+        let payload=row.payload;
+        if(typeof payload==='string')try{payload=JSON.parse(payload);}catch{/* encrypted documents are strings */}
+        return {key:row.key,payload,revision:Number(row.revision),updated_by:row.updated_by||null,synced_at:new Date().toISOString(),sync_batch_id:batch};
+      });
+      const missing=rows.filter(row=>!remote.has(row.key));
+      const written=new Set<string>();
+      if(missing.length){
+        const inserted=await sb('/rest/v1/'+table+'?on_conflict=key&select=key',{
+          method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=representation'},body:JSON.stringify(missing)
+        });
+        for(const row of inserted)written.add(row.key);
+      }
+      for(const row of rows){
+        if(!remote.has(row.key))continue;
+        const updated=await sb('/rest/v1/'+table+'?select=key&key=eq.'+encodeURIComponent(row.key)+'&revision=eq.'+remote.get(row.key),{
+          method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(row)
+        });
+        if(updated.length)written.add(row.key);
+      }
+      if(table==='restaurant_bills')counts.bills+=written.size;
+      else{
+        counts.operations+=written.size;
+        const projections=await mirrorSnapshotDetails(rows.filter(row=>written.has(row.key)),batch);
+        counts.schedules+=projections.schedules;
+        counts.transport||=projections.transport;
+      }
+    }
+  }
+  return counts;
+}
+
+async function mirrorSnapshotDetails(opRows:any[],batch:string){
+  const now=new Date().toISOString();
   const scheduleRows=opRows.filter((row:any)=>row.key.startsWith('excursion-schedule:')).map((row:any)=>{
     const schedule=row.payload||{};
     return {
@@ -282,20 +339,10 @@ export async function mirrorOperationalSnapshot(records:any[],bills:any[]){
   });
   await restUpsert('excursion_schedules',scheduleRows,'source_key');
 
-  const billRows=(bills||[]).map((bill:any)=>({
-    key:String(bill.key),
-    payload:parse(bill.payload),
-    revision:Number(bill.revision)||0,
-    updated_by:bill.updated_by||null,
-    synced_at:now,
-    sync_batch_id:batch
-  })).filter((row:any)=>row.key&&(!billRevisions.has(row.key)||row.revision>(billRevisions.get(row.key)||0)));
-  await restUpsert('restaurant_bills',billRows,'key');
-
   const transport=opRows.find((row:any)=>row.key==='transport-bookings-v1');
   if(transport)await mirrorTransportState(transport.payload);
 
-  return {operations:opRows.length,schedules:scheduleRows.length,bills:billRows.length,transport:!!transport};
+  return {schedules:scheduleRows.length,transport:!!transport};
 }
 
 
@@ -646,6 +693,11 @@ export async function readOperationalRecordsPrimary(prefix:string){
   if(!supabaseBridgeConfigured())return [];
   const rows=await restSelect('operational_records','select=key,payload,revision,updated_by&key=like.'+encodeURIComponent(prefix+'*')+'&order=key.asc');
   return rows||[];
+}
+
+export async function readStayRevisionPrimary(){
+  const rows=await restSelect('operational_records','select=revision&key=eq.hotel-stays-v1&limit=1');
+  return rows[0]?Number(rows[0].revision):null;
 }
 
 export async function readOperationalRecordPrimary(key:string){

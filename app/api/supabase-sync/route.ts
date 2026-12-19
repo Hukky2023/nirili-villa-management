@@ -1,44 +1,64 @@
 import {authDb,currentUser,sameOrigin} from '../../../lib/auth';
-import {loadStays} from '../../../lib/stays';
-import {mirrorHotelState,mirrorLegacyAccounts,mirrorOperationalSnapshot,readOperationalRecordPrimary,supabaseBridgeConfigured,supabaseBridgeHealth} from '../../../lib/supabase-bridge';
+import {stayKey} from '../../../lib/stays';
+import {mirrorHotelState,mirrorLegacyAccounts,mirrorOperationalSnapshot,readOperationalRecordPrimary,readStayRevisionPrimary,supabaseBridgeConfigured,supabaseBridgeHealth} from '../../../lib/supabase-bridge';
+
+const headers={'Cache-Control':'no-store'};
+async function localRevision(){
+  const row=await authDb().prepare('SELECT revision FROM operation_records WHERE key=?').bind(stayKey).first<any>();
+  return row?Number(row.revision):null;
+}
+async function revisions(){
+  const [d1,primary]=await Promise.all([localRevision(),readStayRevisionPrimary()]);
+  return {d1,primary,aligned:primary!==null&&d1===primary};
+}
 
 export async function GET(){
   const user=await currentUser();
-  if(user?.role!=='admin')return Response.json({error:'Admin access required'},{status:403});
-  return Response.json(await supabaseBridgeHealth(),{headers:{'Cache-Control':'no-store'}});
+  if(user?.role!=='admin')return Response.json({error:'Admin access required'},{status:403,headers});
+  const health=await supabaseBridgeHealth();
+  const hotel=health.reachable?await revisions().catch(()=>null):null;
+  return Response.json({...health,hotel},{headers});
 }
 
 export async function POST(request:Request){
   const user=await currentUser();
-  if(user?.role!=='admin'||!sameOrigin(request))return Response.json({error:'Admin access required'},{status:403});
-  if(!supabaseBridgeConfigured())return Response.json({error:'Supabase secret is not configured on Cloudflare yet.'},{status:503});
+  if(user?.role!=='admin'||!sameOrigin(request))return Response.json({error:'Admin access required'},{status:403,headers});
+  if(!supabaseBridgeConfigured())return Response.json({error:'Supabase secret is not configured on Cloudflare yet.'},{status:503,headers});
+  let stage='revisions';
   try{
-    const db=authDb();
-    const [accountsResult,operationsResult,billsResult,hotel]=await Promise.all([
-      db.prepare('SELECT * FROM accounts').all<any>(),
-      db.prepare('SELECT key,payload,revision,updated_by FROM operation_records').all<any>(),
-      db.prepare('SELECT key,payload,revision,updated_by FROM restaurant_bills').all<any>(),
-      loadStays()
-    ]);
-    const accounts=accountsResult.results||[],operations=operationsResult.results||[],bills=billsResult.results||[];
-    let hotelState=hotel.state;
-    try{hotelState=(await readOperationalRecordPrimary('hotel-stays-v1'))?.payload||hotelState;}catch{}
-    const [mirroredAccounts,ops]=await Promise.all([
-      mirrorLegacyAccounts(accounts),
-      mirrorOperationalSnapshot(operations,bills),
-      mirrorHotelState(hotelState)
-    ]);
+    const db=authDb(),initial=await revisions();
+    // Only a verified primary snapshot can advance the rollback copy. Never
+    // seed or overwrite a primary booking record during an admin page load.
+    if(!initial.primary||(initial.d1??0)>initial.primary){
+      console.warn('Booking revisions need review',initial);
+      return Response.json({error:'Booking revisions need administrator review.',hotel:initial},{status:409,headers});
+    }
+    stage='accounts';
+    const accounts=(await db.prepare('SELECT * FROM accounts').all<any>()).results;
+    const mirroredAccounts=await mirrorLegacyAccounts(accounts);
+    stage='operations';
+    const ops=await mirrorOperationalSnapshot(db);
+    stage='hotel';
+    const hotel=await readOperationalRecordPrimary(stayKey);
+    const state=typeof hotel?.payload==='string'?JSON.parse(hotel.payload):hotel?.payload;
+    const revision=Number(hotel?.revision);
+    if(!Array.isArray(state?.stays)||!Array.isArray(state?.rooms)||!Number.isSafeInteger(revision)||revision<initial.primary)throw Error('Invalid primary snapshot');
+    if(revision!==(initial.d1??0)){
+      stage='rollback-copy';
+      await db.prepare('INSERT INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_by=excluded.updated_by WHERE operation_records.revision<excluded.revision')
+        .bind(stayKey,JSON.stringify(state),revision,hotel.updated_by||'system:sync').run();
+    }
+    stage='hotel-projections';
+    await mirrorHotelState(state);
+    const status=await revisions();
+    console.info('Booking synchronization completed',status);
     return Response.json({
-      ok:true,
-      accounts:mirroredAccounts,
-      bookings:Array.isArray(hotelState.stays)?hotelState.stays.length:0,
-      rooms:Array.isArray(hotelState.rooms)?hotelState.rooms.length:0,
-      operations:ops.operations,
-      excursionSchedules:ops.schedules,
-      restaurantBills:ops.bills,
-      transport:ops.transport
-    },{headers:{'Cache-Control':'no-store'}});
-  }catch(error){
-    return Response.json({error:error instanceof Error?error.message:'Supabase sync failed.'},{status:500});
+      ok:true,hotel:status,accounts:mirroredAccounts,bookings:state.stays.length,rooms:state.rooms.length,
+      operations:ops.operations,excursionSchedules:ops.schedules,restaurantBills:ops.bills,transport:ops.transport
+    },{headers});
+  }catch(error:any){
+    const issue={stage,table:error?.syncTable,code:error?.syncCode};
+    console.error('Booking synchronization failed',issue);
+    return Response.json({error:'Synchronization failed during '+stage+'.',...issue},{status:503,headers});
   }
 }
