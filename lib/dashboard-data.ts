@@ -132,7 +132,9 @@ export function buildDashboard(state:Row,transport:Row,schedules:Row[],now:Date,
   else other++;
  }
  const requests=list(state.requests).filter(r=>!inactive(r)&&pending(r));
- const reservations=[...active,...requests.filter(r=>!active.some(s=>s.id===r.stayId||s.id===r.bookingId||s.requestId===r.id))];
+ const activeIds=new Set(active.map(s=>s.id));
+ const activeRequestIds=new Set(active.map(s=>s.requestId));
+ const reservations=[...active,...requests.filter(r=>!activeIds.has(r.stayId)&&!activeIds.has(r.bookingId)&&!activeRequestIds.has(r.id))];
  const recent=reservations.map(s=>({id:text(s.id),guest:text(s.guest||s.name)||'Guest',checkIn:text(s.checkIn),checkOut:text(s.checkOut),room:text(s.room),pax:pax(s),status:text(s.status)||'Pending',createdAt:createdAt(s)})).sort((a,b)=>(b.createdAt||b.checkIn).localeCompare(a.createdAt||a.checkIn)||b.id.localeCompare(a.id)).slice(0,5);
  const transfers=access.transfers?transferRows(state,transport,today):null;
  const excursions=access.excursions?excursionRows(state,schedules,today):null;
