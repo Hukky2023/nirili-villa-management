@@ -1,5 +1,6 @@
 'use client';
 
+import {matches} from '../../../lib/portal-filters';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowRight,CalendarDays,Car,CheckCircle2,ClipboardList,MapPin,MessageCircle,Plus,Ship,ShipWheel,Trash2,X} from 'lucide-react';
 import {Rides,Transfers,useTravel} from './travel';
@@ -267,7 +268,7 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
  const shown=bookings.filter(b=>{
   const dead=b.status==='Cancelled'||b.status==='Declined';
   if(view==='cancelled'?!dead:dead||(view==='upcoming'?b.date<today:b.date>=today))return false;
-  return !q||[b.ref,b.excursion,b.leadGuest,b.agentReference,...b.guestNames].join(' ').toLowerCase().includes(q);
+  return matches(q,b.ref,b.excursion,b.leadGuest,b.agentReference,b.date,b.time,...b.guestNames);
  });
  if(view==='upcoming')shown.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
 
@@ -297,7 +298,8 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
    <div role="group" aria-label="Show bookings">
     {(['upcoming','past','cancelled'] as const).map(v=><button type="button" key={v} aria-pressed={view===v} onClick={()=>setView(v)}>{v[0].toUpperCase()+v.slice(1)}</button>)}
    </div>
-   <input type="search" placeholder="Search guest, reference or excursion" value={query} onChange={e=>setQuery(e.target.value)}/>
+   <input type="search" aria-label="Search guest, reference or excursion" placeholder="Search guest, reference or excursion" value={query} onChange={e=>setQuery(e.target.value)}/>
+   {query&&<button className="nh-btn" type="button" onClick={()=>setQuery('')}>All</button>}
   </div>
   {error&&<p className="nh-error" role="alert">{error}</p>}
   {shown.length?<div className="nh-agent-list">{shown.map(b=><article className="nh-agent-card" key={b.ref}>

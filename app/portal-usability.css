@@ -1,0 +1,122 @@
+/* Shared across the public sites, partner portals and staff workspaces. */
+:where(body) :is(button, a, summary, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid #0879c3 !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px white;
+}
+body .nv-skip {
+  position: fixed; top: 10px; left: 10px; z-index: 11000; transform: translateY(-180%);
+  color: white; background: #073e5d; padding: 12px 18px; border-radius: 10px;
+}
+body .nv-skip:focus {transform: none}
+body .nv-offline {
+  display: flex; justify-content: center; gap: 10px; align-items: center;
+  padding: 12px; background: #ffedbf; color: #603908; font: 600 14px/1.45 system-ui;
+  position: sticky; top: 0; z-index: 90; pointer-events: none;
+}
+.nv-offline svg {flex-shrink: 0}
+body :is(.nv-copy,.nv-list-search,.nv-filter-summary,.nv-stay-tools,.nv-revision) {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 13px; color: #345972; min-width: 0;
+}
+body .nv-copy {justify-content: center; margin: 10px auto}
+body .nv-copy input {user-select: all; color: #143e59; background: white; padding: 10px; border: 1px solid #adcdd9}
+body .nv-list-search {margin: 14px auto; width: 100%; max-width: 720px; text-align: left}
+body .nv-list-search label {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0;
+  padding: 0 12px; border: 1px solid #b7ced9; border-radius: 12px; background: #fff; color: #146d88;
+}
+body .nv-list-search label svg {flex-shrink: 0; width: 18px}
+body .nv-list-search label input[type="search"] {
+  padding: 10px 0; margin: 0; min-height: 44px; min-width: 0; width: 100%;
+  font: 400 16px/1.35 system-ui; color: #0b3347; border: 0; background: none;
+}
+body :is(.nv-list-search,.nv-stay-tools) > span {font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums}
+body :is(.nv-copy,.nv-list-search,.nv-stay-tools,.nv-filter-summary,.nv-revision,.nv-shortcuts) button {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px;
+  background: #fff; color: #095478; border: 1px solid #bdd6e2; padding: 8px 13px;
+  border-radius: 11px; min-height: 44px; font-size: 13px; font-weight: 650;
+  line-height: 1.25; cursor: pointer; width: auto; white-space: normal;
+}
+body :is(.nv-copy,.nv-list-search,.nv-stay-tools,.nv-filter-summary,.nv-revision,.nv-shortcuts) button:hover {
+  background: #edf8fb; border-color: #4a9bbb;
+}
+body .nv-revision {justify-content: flex-start}
+body .nv-revision button:disabled {opacity: .7; cursor: progress}
+.admin .nv-shortcuts {
+  display: flex; align-items: center; gap: 10px; max-width: 1500px; margin: auto;
+  padding: 12px 18px 0; min-width: 0;
+}
+.admin .nv-shortcuts .nv-find {background: #094f76; color: white; border-color: #094f76; flex-shrink: 0}
+.admin .nv-shortcuts kbd {border: 1px solid #ffffff55; padding: 2px 5px; border-radius: 5px; font-size: 11px}
+.admin .nv-shortcuts nav {display: flex; flex-wrap: wrap; flex: 1; gap: 6px; min-width: 0}
+.admin .nv-shortcuts button[aria-current="page"],.admin .nv-stay-tools button[aria-pressed="true"] {
+  background: #066963; color: white; border-color: #066963;
+}
+.admin .nv-shortcuts dialog {
+  position: fixed; margin: auto; padding: 0; border: none; border-radius: 18px;
+  width: min(480px,94vw); color: #133f56; background: white; box-shadow: 0 24px 72px #001c3740;
+}
+.nv-shortcuts dialog::backdrop {background: #04233b91}
+.admin .nv-shortcuts dialog section {display: grid; gap: 10px; padding: 16px; grid-template-rows: auto auto minmax(0,1fr); max-height: 84dvh}
+.admin .nv-shortcuts dialog header {display: flex; justify-content: space-between; align-items: center}
+.admin .nv-shortcuts dialog input,.admin .nv-stay-tools :is(input,select),.admin .nv-filter-summary input {
+  min-width: 0; width: 100%; padding: 10px; min-height: 44px; border-radius: 9px;
+  font-size: 16px; background: white; color: #133f56; border: 1px solid #b6cdd9;
+}
+.admin .nv-shortcuts .nv-found {overflow-y: auto; max-height: 54dvh; overscroll-behavior: contain; padding: 5px}
+.admin .nv-shortcuts .nv-found button {display: flex; justify-content: space-between; text-align: left; width: 100%; border: 0; font-size: 15px}
+.nv-found small {display: block; font-size: 11px; opacity: .8; margin-bottom: 3px}
+.admin .nv-stay-tools {background: white; padding: 14px; border: 1px solid #d5e4ed; border-radius: 14px; align-items: flex-end}
+.admin .nv-stay-tools>label {display: grid; flex: 1 1 195px; min-width: 0; gap: 4px; font-weight: 650}
+.admin .nv-stay-tools>[role=group] {display: flex; gap: 6px; flex-wrap: wrap}
+.admin .nv-stay-tools>span {line-height: 44px}
+.admin .booking-manager .booking-kpis article {padding: 0; min-width: 0}
+.admin .booking-manager .nv-stat-link {
+  width: 100%; height: 100%; text-align: left; background: transparent; border: 0;
+  padding: 13px; border-radius: 13px; overflow-wrap: anywhere; color: #0c3953;
+}
+.admin .booking-manager .nv-stat-link :is(small,span) {color: #40617a; font-size: 12px}
+.admin .booking-manager .nv-stat-link:hover,.admin .booking-manager .nv-stat-link[aria-pressed=true] {
+  background: #e3f7f4; box-shadow: inset 0 0 0 2px #0c867a;
+}
+.admin .booking-manager .booking-tools {flex-wrap: wrap}
+.admin .booking-manager .booking-tools>label {min-width: min(215px,100%)}
+.admin .booking-manager .booking-tools select {min-width: 0; max-width: min(100%,235px)}
+.admin .booking-manager .booking-tools :is(input,select,button) {min-height: 44px}
+.admin .nv-filter-summary:empty {display: none}
+.admin .nv-filter-summary label {display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 650}
+.admin .nv-filter-summary label input {width: auto}
+.admin .booking-manager .reservation.nv-muted-stay {background: #607483 !important; color: white !important}
+.admin .booking-manager .nv-ref {color: #06598b; background: none; border: 0; padding: 0; font-weight: 750; text-align: left; text-decoration: underline; text-underline-offset: 3px}
+.admin .reservation-table>p {padding: 18px; color: #365c77}
+@media (max-width: 820px) {
+  body :is(textarea,select,input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=submit],[type=button])) {font-size: max(16px,1em) !important}
+  body :is(form button[type=submit],.nh-btn,.nh-agent-filters button,.crew-trip-date-controls button,.external-card-actions :is(button,a),.rooms article footer button,.excursion-booking-filters button) {min-height: 44px}
+  body :is(input,textarea,select,[id],h1):focus {scroll-margin-top: 136px}
+  .admin .nv-shortcuts {padding: 10px 10px 0; gap: 6px}
+  .admin .nv-shortcuts kbd {display: none}
+  .admin .nv-shortcuts nav {overflow-x: auto; flex-wrap: nowrap; padding: 5px; scroll-snap-type: x proximity}
+  .admin .nv-shortcuts nav button {flex-shrink: 0; white-space: nowrap; scroll-snap-align: start}
+  .admin .booking-manager .reservation-table {background: transparent; border: none; overflow: visible}
+  .admin .booking-manager .reservation-table :is(table,tbody) {display: grid; min-width: 0; width: 100%; gap: 12px}
+  .admin .booking-manager .reservation-table thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  .admin .booking-manager .reservation-table tbody tr {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; background: white;
+    border: 1px solid #ccdeea; border-radius: 14px; padding: 14px;
+  }
+  .admin .booking-manager .reservation-table td {border: 0; padding: 0; overflow-wrap: anywhere; font-size: 14px}
+  .admin .booking-manager .reservation-table td::before {display: block; content: attr(data-label); font-size: 11px; color: #526e82; margin-bottom: 3px}
+  .admin .booking-manager .reservation-table td[data-label="Stay"] {grid-column: 1/-1}
+  .admin .booking-manager .reservation-table td[data-label="Room"] {grid-row: 3}
+  .admin .booking-manager .reservation-table td[data-label="Source"] {grid-row: 3}
+  .admin .booking-manager .reservation-table td[data-label="Status"] {grid-column: 1/-1}
+  .admin .booking-manager .nv-stat-link {padding: 11px}
+}
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within,body * {scroll-behavior: auto !important}
+  body :is(.nv-shortcuts,.nv-list-search,.nh-btn,.phone-navigation,.booking-manager button,.admin>aside) {transition: none !important; animation: none !important}
+}
+@media print {
+  body :is(.nv-skip,.nv-offline,.nv-copy,.nv-list-search,.nv-shortcuts,.nv-revision,.nv-filter-summary,.nv-stay-tools) {display: none !important}
+}

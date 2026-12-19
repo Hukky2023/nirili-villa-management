@@ -1,5 +1,7 @@
 'use client';
 
+import {CopyReference,ListSearch} from '../../portal-tools';
+import {matches} from '../../../lib/portal-filters';
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,CalendarDays,CheckCircle2,Clock,MapPin,ShieldCheck,Sparkles,Users,Waves} from 'lucide-react';
 import {SITES} from '../../../lib/public-sites';
@@ -24,6 +26,8 @@ export default function WaterSportsSite(){
  const [name,setName]=useState(''),[phone,setPhone]=useState(''),[email,setEmail]=useState(''),[hotel,setHotel]=useState(''),[room,setRoom]=useState(''),[notes,setNotes]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[done,setDone]=useState<any>(null),[detailId,setDetailId]=useState('');
  const token=useRef('');
+ const [search,setSearch]=useState('');
+ const results=(activities||[]).filter(a=>matches(search,a.name,a.detail));
 
  useEffect(()=>{
   token.current=crypto.randomUUID();
@@ -55,6 +59,7 @@ export default function WaterSportsSite(){
    <h1>Your water sports request is received.</h1>
    <p>Our team will confirm the activity time and final arrangements with you on WhatsApp.</p>
    <div className="success-ref"><small>BOOKING REFERENCE</small><strong>{done.id}</strong></div>
+   <CopyReference value={done.id}/>
    <div className="success-details">
     <span><Waves/> {done.activityName}</span>
     <span><CalendarDays/> {done.date}{done.time?' · '+done.time:''}</span>
@@ -81,8 +86,9 @@ export default function WaterSportsSite(){
     <h2>Choose your lagoon adventure.</h2>
     <p>Jet ski, parasailing, banana boat, tube rides, kayak and paddleboard. Select an activity and send your preferred date and time.</p>
    </div>
+   <ListSearch value={search} change={setSearch} count={results.length} total={activities?.length||0}/>
    {activities===null?<p className="nh-exc-none">Loading activities…</p>:!activities.length?<p className="form-error external-load-error">{error||'No water sports are available right now.'} <a href={WHATSAPP} target="_blank" rel="noopener noreferrer">Message us on WhatsApp</a>.</p>:
-   <div className="external-excursion-grid">{activities.map(a=>{const photo=photoFor(a);const open=detailId===a.id;return <article key={a.id} className={a.id===activityId?'selected':''}>
+   <div className="external-excursion-grid">{results.map(a=>{const photo=photoFor(a);const open=detailId===a.id;return <article key={a.id} className={a.id===activityId?'selected':''}>
     <div className="external-card-cover">{photo?<img src={photo} alt={a.name} loading="lazy"/>:<Waves/>}</div>
     <small>{a.durationMinutes?a.durationMinutes+' MINUTES':'WATER SPORTS'}</small>
     <h3>{a.name}</h3>

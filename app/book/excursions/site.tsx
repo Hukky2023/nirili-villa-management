@@ -1,5 +1,7 @@
 'use client';
 
+import {CopyReference,ListSearch} from '../../portal-tools';
+import {matches} from '../../../lib/portal-filters';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,CalendarDays,CheckCircle2,MapPin,Plus,ShieldCheck,ShipWheel,Sparkles,Trash2,Users} from 'lucide-react';
 import Link from 'next/link';
@@ -23,6 +25,7 @@ export default function ExternalExcursionBooking(){
  const [buggyRequested,setBuggyRequested]=useState(false),[privateBoat,setPrivateBoat]=useState(false);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState<any>(null);
  const token=useRef('');
+ const [search,setSearch]=useState('');
 
  useEffect(()=>{
   token.current=crypto.randomUUID();
@@ -81,6 +84,7 @@ export default function ExternalExcursionBooking(){
   finally{setBusy(false);}
  }
 
+ const results=(data.items||[]).filter(item=>matches(search,item.name,item.group,item.detail));
  if(success)return <div className="guest-booking-site external-excursion-site">
   <section className="booking-success external-success">
    <div className="success-mark"><CheckCircle2/></div>
@@ -90,6 +94,7 @@ export default function ExternalExcursionBooking(){
     ?'Your seats are reserved. Keep this reference and be ready for the departure details shown below.'
     :'Our excursions team will confirm the trip time, vessel and pickup details with you on WhatsApp.'}</p>
    <div className="success-ref"><small>BOOKING REFERENCE</small><strong>{success.id}</strong></div>
+   <CopyReference value={success.id}/>
    <div className="success-details">
     <span><Sparkles/> {selected?.name}</span>
     <span><CalendarDays/> {success.packageSegments?.length?success.packageSegments.length+' scheduled trips':(success.date||date)+(success.time?' · '+success.time:'')}</span>
@@ -128,8 +133,9 @@ export default function ExternalExcursionBooking(){
     <p>{data.childPolicy||'Children under 3 are free and children aged 3–11 receive 50% off.'}</p>
    </div>
    {error&&!data.items?.length&&<p className="form-error external-load-error" role="alert">{error}</p>}
+   <ListSearch value={search} change={setSearch} count={results.length} total={data.items?.length||0}/>
    <div className="external-excursion-grid">
-    {(data.items||[]).map(item=><article key={item.id} className={selected?.id===item.id?'selected':''}>
+    {results.map(item=><article key={item.id} className={selected?.id===item.id?'selected':''}>
      <div className="external-card-cover">{excursionPhoto(item)?<img src={excursionPhoto(item)} loading="lazy" alt={item.name}/>:<Sparkles/>}</div>
      <small>{item.group}</small>
      <h3>{item.name}</h3>
