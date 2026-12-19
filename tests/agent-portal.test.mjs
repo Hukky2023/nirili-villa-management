@@ -44,10 +44,10 @@ const TODAY='2026-10-01',TRIP='2026-10-03',ORIGIN='https://partners.nirilihotels
 const MENU=[
  {id:'sandbank',kind:'excursion',name:'Sandbank Trip',cents:2500,pricingUnit:'guest',active:true,publishedToWebsite:true},
 ];
-function setup({staff={role:'admin',userId:'U1',displayName:'Admin',username:'admin',permissions:[]}}={}){
+function setup({menu=MENU,staff={role:'admin',userId:'U1',displayName:'Admin',username:'admin',permissions:[]}}={}){
  const d1=fakeD1(),notices=[],emails=[],who={staff};
  const hotel={state:{orders:[],vessels:[],crew:[]},revision:1};
- const addTrip=(date,{id='T1',capacity=10,name='Sandbank Trip',time='09:00'}={})=>d1.rows.set('excursion-schedule:'+date+':'+id,{key:'excursion-schedule:'+date+':'+id,payload:JSON.stringify({id,date,time,endTime:'12:00',name,status:'Open',capacity,vesselId:'V1',crewIds:[]}),revision:1});
+ const addTrip=(date,{id='T1',capacity=10,name='Sandbank Trip',time='09:00',endTime='12:00',...extra}={})=>d1.rows.set('excursion-schedule:'+date+':'+id,{key:'excursion-schedule:'+date+':'+id,payload:JSON.stringify({id,date,time,endTime,name,status:'Open',capacity,vesselId:'V1',crewIds:[],...extra}),revision:1});
  const auth={
   authDb:()=>d1.db,digest:async s=>sha(s),
   hashPassword:async(p,salt='salt'+Math.random())=>({hash:sha(salt+p),salt}),
@@ -64,7 +64,7 @@ function setup({staff={role:'admin',userId:'U1',displayName:'Admin',username:'ad
   stays:{loadStays:async()=>({state:structuredClone(hotel.state),revision:hotel.revision})},
   'stay-login':{saveStayAccess:async(state,revision)=>{if(revision!==hotel.revision)return false;hotel.state=structuredClone(state);hotel.revision++;return true;}},
   'excursion-default-schedule':{ensureStandardDailyExcursions:async()=>{}},
-  'excursion-menu':{loadExcursionMenu:async()=>MENU},
+  'excursion-menu':{loadExcursionMenu:async()=>menu},
   'excursion-email':{sendExternalExcursionBookedEmail:async m=>{emails.push(m);return {sent:true};}},
   'admin-notifications':{emitAdminNotification:async n=>{notices.push(n);}},
   'excursion-workflow':{excursionResources:()=>({vessels:[{id:'V1',name:'Nirili One'}],crew:[]})},
@@ -497,4 +497,97 @@ test('cash payment requests need no slip and are credited only once after admin 
  assert.equal(s.hotel.state.orders[0].excursionPayments[0].method,'Cash');
  const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
  assert.equal(mine.bookings[0].balanceCents,3000);assert.equal(mine.paymentRequests[0].method,'Cash');
+});
+
+const packageMenu=[...MENU,{id:'special-package',name:'Special Package',kind:'excursion',active:true,publishedToWebsite:true,pricingUnit:'guest',cents:22000}];
+const packageDates={'shark-turtle':'2026-10-15','sandbank-coral':TRIP,'dolphin-fishing':'2026-10-04'};
+const packageNames=['Turtle + Shark Snorkeling','Sandbank Trip + Corel Garden Snorkeling','Dolphin Watching + Fishing with Dinner'];
+const packageBody={menuItemId:'special-package',packageDates};
+test('dated partner package uses three exact departures, a single price and one retry-safe reference',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ Object.values(packageDates).forEach((day,i)=>s.addTrip(day,{id:'trip-'+i,name:packageNames[i]}));
+ s.addTrip(TRIP,{id:'wrong-day',name:packageNames[0]});
+ const body={...packageBody,token:crypto.randomUUID()};
+ const response=await s.book(cookie,body),d=await response.json();
+ assert.equal(response.status,201,JSON.stringify(d));
+ assert.equal(d.booking.status,'Confirmed');
+ assert.match(d.booking.id,/^PKG-/);
+ assert.equal(s.hotel.state.orders.length,3);
+ assert.equal(s.hotel.revision,2);
+ assert.deepEqual(s.hotel.state.orders.map(o=>o.scheduleId),['trip-0','trip-1','trip-2']);
+ assert.deepEqual(s.hotel.state.orders.map(o=>o.date),Object.values(packageDates));
+ assert.ok(s.hotel.state.orders.every(o=>o.packageGroupId===d.booking.id&&o.guestNames.length===2));
+ assert.equal(s.emails.length,1);
+ assert.equal(s.emails[0].quotedCents,44000);
+ assert.equal(s.emails[0].packageSegments.length,3);
+ const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
+ assert.equal(mine.bookings.length,1);
+ assert.equal(mine.bookings[0].publicCents,44000);
+ assert.equal(mine.bookings[0].netCents,39600);
+ assert.equal(mine.bookings[0].segments.length,3);
+ const again=await (await s.book(cookie,body)).json();
+ assert.equal(again.booking.id,d.booking.id);
+ assert.equal(s.hotel.state.orders.length,3);
+ assert.equal(s.emails.length,1);
+});
+test('full or unsuitable trips stay on the requested dates for staff scheduling',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ s.addTrip(packageDates['shark-turtle'],{name:packageNames[0],capacity:1});
+ s.addTrip(TRIP,{name:'Sandbank Trip'});
+ s.addTrip(TRIP,{name:packageNames[1],id:'private',privateTrip:true});
+ s.addTrip('2026-10-04',{name:packageNames[1],id:'other-date'});
+ s.addTrip('2026-10-04',{name:packageNames[2]});
+ const r=await s.book(cookie,packageBody),d=await r.json();
+ assert.equal(r.status,201,JSON.stringify(d));
+ assert.equal(d.booking.status,'Pending');
+ const orders=s.hotel.state.orders;
+ assert.deepEqual(orders.map(o=>o.approvalStatus),['Pending','Pending','Approved']);
+ assert.deepEqual(orders.map(o=>o.date),Object.values(packageDates));
+ assert.deepEqual(orders.map(o=>o.cents),[0,0,13200]);
+ assert.equal(orders.reduce((sum,o)=>sum+o.quotedCents,0),39600);
+});
+test('same day departure selection avoids overlaps and uses a later compatible trip',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ const sameDay=Object.fromEntries(Object.keys(packageDates).map(k=>[k,TRIP]));
+ s.addTrip(TRIP,{id:'early',name:packageNames[0]});
+ s.addTrip(TRIP,{id:'late',name:packageNames[0],time:'12:00',endTime:'14:00'});
+ s.addTrip(TRIP,{id:'beach',name:packageNames[1],time:'09:30'});
+ s.addTrip(TRIP,{id:'dinner',name:packageNames[2],time:'16:00',endTime:'19:00'});
+ const r=await s.book(cookie,{...packageBody,packageDates:sameDay});
+ assert.equal(r.status,201);
+ assert.deepEqual(s.hotel.state.orders.map(o=>o.scheduleId),['late','beach','dinner']);
+});
+test('guest link preserves the partner choices and rejects incomplete dates before saving',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ const post=(body,session='')=>s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,session));
+ const invite=dates=>post({action:'create-invite',trips:[{id:'special-package',date:TRIP,packageDates:dates}]},cookie);
+ const partial={...packageDates,'sandbank-coral':''};
+ assert.equal((await invite(partial)).status,400);
+ assert.equal((await s.book(cookie,{...packageBody,packageDates:partial})).status,400);
+ assert.equal(s.hotel.state.orders.length,0);
+ const link=await (await invite(packageDates)).json();
+ const token=new URL(link.url).searchParams.get('guestBooking');
+ const details=await (await s.portal.GET(s.req('/api/agent-portal/bookings?invite='+token,'GET'))).json();
+ assert.deepEqual(details.trips[0].packageDates,packageDates);
+ const payload={action:'submit-invite',invite:token,guestNames:['Test Guest'],guestCategories:['adult'],email:'sample@example.com',packageDates:partial};
+ const booked=await post(payload),result=await booked.json();
+ assert.equal(booked.status,201,JSON.stringify(result));
+ assert.equal(result.results.length,1);
+ assert.deepEqual(s.hotel.state.orders.map(o=>o.date),Object.values(packageDates));
+ assert.equal(s.emails[0].quotedCents,22000);
+ assert.equal(s.emails[0].packageSegments.length,3);
+ assert.deepEqual((await (await post(payload)).json()).results,result.results);
+ assert.equal(s.hotel.state.orders.length,3);
+});
+test('private dated packages stay pending with one surcharge and preserve child pricing',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ const r=await s.book(cookie,{...packageBody,privateBoatRequested:true,guestNames:['A','B','C','D'],guestCategories:['adult','adult','child','infant']});
+ const d=await r.json();assert.equal(r.status,201,JSON.stringify(d));
+ assert.equal(d.booking.status,'Pending');
+ const rows=s.hotel.state.orders;
+ assert.equal(rows.length,3);
+ assert.ok(rows.every(o=>o.privateBoatRequested&&o.approvalStatus==='Pending'));
+ assert.equal(rows.reduce((sum,o)=>sum+o.privateBoatSurchargeCents,0),5000);
+ assert.equal(rows.reduce((sum,o)=>sum+o.publicQuotedCents,0),60000);
+ assert.equal(rows.reduce((sum,o)=>sum+o.quotedCents,0),54000);
 });

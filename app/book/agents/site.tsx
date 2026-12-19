@@ -1,5 +1,7 @@
 'use client';
 
+import PackageTripDates from '../../package-trip-dates';
+import {packageItinerary,packageSelection,type PackageDates} from '../../../lib/special-package-booking';
 import {matches} from '../../../lib/portal-filters';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowRight,CalendarDays,Car,CheckCircle2,ClipboardList,MapPin,MessageCircle,Plus,Ship,ShipWheel,Trash2,X} from 'lucide-react';
@@ -28,8 +30,9 @@ function priceFor(unit:number,pricingUnit:string,guests:Guest[]){
 }
 const statusClass=(b:Booking)=>b.cancelRequested?'is-request':'is-'+b.status.toLowerCase();
 const statusLabel=(b:Booking)=>b.cancelRequested?'Cancellation requested':b.status==='Pending'?'Awaiting confirmation':b.status;
-function voucher(b:{ref:string;excursion:string;date:string;time?:string;pickup?:string;guests:number},agent:Agent){
- return ['Your excursion with Nirili Tours','',b.excursion,niceDate(b.date)+(b.time?' · departure '+b.time+' (Maldives time)':' · departure time to be confirmed'),
+function voucher(b:{ref:string;excursion:string;date:string;time?:string;pickup?:string;guests:number;segments?:{name:string;date:string;time?:string;status?:string}[]},agent:Agent){
+ const itinerary=b.segments?.map(s=>s.name+' · '+niceDate(s.date)+(s.time?' · '+s.time+' (Maldives time)':'')+(s.status?' · '+s.status:'')).join('\n');
+ return ['Your excursion with Nirili Tours','',b.excursion,itinerary||niceDate(b.date)+(b.time?' · departure '+b.time+' (Maldives time)':' · departure time to be confirmed'),
   b.guests+' guest'+(b.guests===1?'':'s')+(b.pickup?' · pickup: '+b.pickup:''),'Reference: '+b.ref,'','Booked by '+agent.name+'. Please be ready 10 minutes before departure.'].join('\n');
 }
 // Transfers and buggy rides load their own data when opened.
@@ -112,6 +115,14 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  const token=useRef('');
  useEffect(()=>{token.current=crypto.randomUUID();},[]);
  const selected=items.filter(i=>itemIds.includes(i.id));
+ const [packageDates,setPackageDates]=useState<PackageDates>({});
+ useEffect(()=>{setShareUrl('')},[dates,itemIds,packageDates,pickup,guestDiscount]);
+ const itinerary=selected.flatMap(i=>i.id==='special-package'
+  ?packageItinerary(packageDates).map(t=>({key:i.id+':'+t.key,name:t.name,date:t.date}))
+  :[{key:i.id,name:i.name,date:dates[i.id]}]);
+ const selection=(i:Item)=>i.id==='special-package'?packageSelection(packageDates):{
+  date:dates[i.id],...(scheduleChoice&&i.id===scheduleChoice.itemId&&dates[i.id]===scheduleChoice.date?{scheduleId:scheduleChoice.id}:{})
+ };
  const needsFootSizes=selected.some(i=>i.needsFootSizes);
  const item=selected[0];
  const groups=useMemo(()=>[...new Set(items.map(i=>i.group||'Excursions'))],[items]);
@@ -126,8 +137,8 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  async function shareGuestForm(){
   if(sharing)return;setSharing(true);setError('');setShareUrl('');
   try{
-   if(!selected.length||selected.some(i=>!dates[i.id]||dates[i.id]<today))throw Error('Select excursions and a valid date for each.');
-   const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create-invite',pickup,guestDiscountPercent,trips:selected.map(i=>({id:i.id,date:dates[i.id],...(scheduleChoice&&i.id===scheduleChoice.itemId&&dates[i.id]===scheduleChoice.date?{scheduleId:scheduleChoice.id}:{})}))})});
+   if(!selected.length||itinerary.some(t=>!t.date||t.date<today))throw Error('Select excursions and a valid date for each.');
+   const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create-invite',pickup,guestDiscountPercent,trips:selected.map(i=>({id:i.id,...selection(i)}))})});
    const d=await r.json();if(!r.ok)throw Error(d.error);setShareUrl(d.url);
    if(navigator.share)try{await navigator.share({title:'Nirili Tours guest booking',text:'Please fill in your excursion booking details.',url:d.url});}catch{}
   }catch(e){setError((e as Error).message);}finally{setSharing(false);}
@@ -136,14 +147,15 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
   e.preventDefault();if(busy)return;setBusy(true);setError('');
   try{
    if(!selected.length)throw Error('Select at least one published excursion.');
-   if(selected.some(i=>!dates[i.id]||dates[i.id]<today))throw Error('Choose a valid date for every selected excursion.');
+   if(itinerary.some(t=>!t.date||t.date<today))throw Error('Choose a valid date for every selected excursion.');
    const references:string[]=[];
    const statuses:string[]=[];
+   const tripDates:{name:string;date:string;time?:string;status?:string}[]=[];
    for(const [index,chosen] of selected.entries()){
     // Each trip is independently scheduled and retains its own cancellation and payment record.
     // A stable token per selection prevents duplicate orders when the request is retried.
     const body={token:index===0?token.current:token.current.slice(0,25)+'-'+String(index).padStart(3,'0'),
-     menuItemId:chosen.id,date:dates[chosen.id],...(scheduleChoice&&chosen.id===scheduleChoice.itemId&&dates[chosen.id]===scheduleChoice.date?{scheduleId:scheduleChoice.id}:{}),guest:guests[0]?.name||'',guestNames:guests.map(g=>g.name),
+     menuItemId:chosen.id,...selection(chosen),guest:guests[0]?.name||'',guestNames:guests.map(g=>g.name),
      guestCategories:guests.map(g=>g.age),footSizes:chosen.needsFootSizes?guests.map(g=>g.feet.trim()===''?null:Number(g.feet)):[],
      phone,email,hotel:pickup,externalRoom:room,guestDiscountPercent,notes,
      privateBoatRequested:privateBoat&&canPrivate,buggyRequested:buggy};
@@ -152,21 +164,23 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     if(!r.ok)throw Error((references.length?references.length+' excursion(s) saved ('+references.join(', ')+'). ':'')+(d.error||'Could not book '+chosen.name+'.'));
     references.push(d.booking.id);
     statuses.push(d.booking.status);
+    if(d.booking.packageSegments?.length)tripDates.push(...d.booking.packageSegments);
+    else tripDates.push({name:chosen.name,date:d.booking.date||dates[chosen.id],time:d.booking.time,status:d.booking.status});
    }
-   setDone({id:references.join(', '),refs:references,status:statuses.every(s=>s==='Confirmed')?'Confirmed':'Pending',excursion:selected.map(i=>i.name).join(' + '),date:selected.length===1?dates[selected[0].id]:'',tripDates:selected.map(i=>({name:i.name,date:dates[i.id]})),guests:guests.length,pickup,phone});
+   setDone({id:references.join(', '),refs:references,status:statuses.every(s=>s==='Confirmed')?'Confirmed':'Pending',excursion:selected.map(i=>i.name).join(' + '),date:tripDates[0]?.date||'',time:tripDates[0]?.time,tripDates,guests:guests.length,pickup,phone});
    onBooked();
    document.getElementById('book')?.scrollIntoView({behavior:'smooth'});
   }catch(err){setError((err as Error).message);void onBooked();}finally{setBusy(false);}
  }
- function again(){setDone(null);token.current=crypto.randomUUID();setItemIds([]);setDates({});setGuests([newGuest()]);setRoom('');setPhone('');setEmail('');setGuestDiscount('0');setNotes('');setPrivateBoat(false);setBuggy(false);}
+ function again(){setDone(null);token.current=crypto.randomUUID();setItemIds([]);setDates({});setPackageDates({});setGuests([newGuest()]);setRoom('');setPhone('');setEmail('');setGuestDiscount('0');setNotes('');setPrivateBoat(false);setBuggy(false);}
 
  if(done){
-  const confirmed=done.status==='Confirmed',message=voucher({ref:done.id,excursion:done.excursion,date:done.date,time:done.time,pickup:done.pickup,guests:done.guests},agent);
+  const confirmed=done.status==='Confirmed',message=voucher({ref:done.id,excursion:done.excursion,date:done.date,time:done.time,segments:done.tripDates.length>1?done.tripDates:undefined,pickup:done.pickup,guests:done.guests},agent);
   return <div className="nh-transfer-done nh-agent-done">
    <CheckCircle2/>
    <p className="nh-kicker">{confirmed?'Booking confirmed':'Booking received'}</p>
    <h2>{confirmed?<>Your guests are <em>on board.</em></>:<>We&rsquo;re <em>on it.</em></>}</h2>
-   <p>{confirmed?'Your selected excursions are confirmed.':'Your excursion requests were received. Check My bookings for scheduling updates.'}</p><ul>{(done.tripDates||[]).map((trip:{name:string;date:string},index:number)=><li key={index}>{trip.name} — {niceDate(trip.date)}</li>)}</ul>
+   <p>{confirmed?'Your selected excursions are confirmed.':'Your excursion requests were received. Check My bookings for scheduling updates.'}</p><ul>{(done.tripDates||[]).map((trip:{name:string;date:string;time?:string;status?:string},index:number)=><li key={index}>{trip.name} — {niceDate(trip.date)}{trip.time?' · '+trip.time:''}{trip.status?' · '+trip.status:''}</li>)}</ul>
    <strong>{done.id}</strong>
    <div className="nh-hero-actions">
     <a className="nh-btn nh-btn-outline" href={done.phone?waLink(done.phone,message):'https://wa.me/?text='+encodeURIComponent(message)} target="_blank" rel="noopener noreferrer"><MessageCircle size={16}/> Send to guest</a>
@@ -191,9 +205,11 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
      </div>
     </details>)}
     {!items.length&&<p className="nh-hint">No published excursions are available.</p>}
-    <p className="nh-hint">{selected.length} excursion{selected.length===1?'':'s'} selected. Each trip is scheduled separately for the same guests.</p>
-    {selected.length>0&&<div className="nh-agent-trip-dates"><h3>Choose a date for each excursion</h3>{selected.map(i=><label key={i.id} className="nh-agent-trip-date"><span>{i.name}</span><input required type="date" min={today||undefined} value={dates[i.id]||''} onChange={e=>setDates(current=>({...current,[i.id]:e.target.value}))}/></label>)}</div>}
-    {selected.length>0&&<div style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-outline" disabled={sharing} onClick={()=>void shareGuestForm()}>{sharing?'Creating link…':'Share guest booking form'}</button><p className="nh-hint">Let your guest enter their own details and submit the booking. Link valid for 7 days.</p>{shareUrl&&<div style={{display:'grid',gap:8}}><input readOnly aria-label="Guest booking link" value={shareUrl}/><a className="nh-btn nh-btn-outline" href={'https://wa.me/?text='+encodeURIComponent('Please fill in your excursion booking: '+shareUrl)} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a><button type="button" className="nh-btn nh-btn-outline" onClick={()=>navigator.clipboard.writeText(shareUrl).catch(()=>setError('Select and copy the link above.'))}>Copy link</button></div>}</div>}
+    <p className="nh-hint">{itinerary.length} excursion{itinerary.length===1?'':'s'} selected. Each trip is scheduled separately for the same guests.</p>
+    {selected.length>0&&<div className="nh-agent-trip-dates"><h3>Choose a date for each excursion</h3>{selected.map(i=>i.id==='special-package'
+     ?<PackageTripDates key={i.id} value={packageDates} change={setPackageDates} minimum={today} disabled={busy||sharing}/>
+     :<label key={i.id} className="nh-agent-trip-date"><span>{i.name}</span><input required type="date" min={today||undefined} value={dates[i.id]||''} onChange={e=>setDates(current=>({...current,[i.id]:e.target.value}))}/></label>)}</div>}
+    {selected.length>0&&<div style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-outline" disabled={sharing||busy} onClick={()=>void shareGuestForm()}>{sharing?'Creating link…':'Share guest booking form'}</button><p className="nh-hint">Let your guest enter their own details and submit the booking. Link valid for 7 days.</p>{shareUrl&&<div style={{display:'grid',gap:8}}><input readOnly aria-label="Guest booking link" value={shareUrl}/><a className="nh-btn nh-btn-outline" href={'https://wa.me/?text='+encodeURIComponent('Please fill in your excursion booking: '+shareUrl)} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a><button type="button" className="nh-btn nh-btn-outline" onClick={()=>navigator.clipboard.writeText(shareUrl).catch(()=>setError('Select and copy the link above.'))}>Copy link</button></div>}</div>}
     <div className="nh-fields">
      <label><span><MapPin/>Pickup point</span><input required maxLength={150} value={pickup} onChange={e=>setPickup(e.target.value)}/></label>
     </div>
@@ -226,13 +242,13 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
    </div>
    {error&&<p className="nh-error" role="alert">{error}</p>}
    <p className="nh-fare-inline"><span>You pay Nirili</span><strong>{selected.length?money(netTotal):'—'}</strong></p>
-   <button className="nh-btn nh-btn-primary nh-transfer-submit" disabled={busy||!selected.length}>{busy?'Sending…':agent.autoConfirm?'Book excursions':'Send booking requests'} <ArrowRight/></button>
+   <button className="nh-btn nh-btn-primary nh-transfer-submit" disabled={busy||sharing||!selected.length}>{busy?'Sending…':agent.autoConfirm?'Book excursions':'Send booking requests'} <ArrowRight/></button>
   </form>
   <aside className="nh-fare">
    <p className="nh-kicker">Booking summary</p>
    <dl>
     <div><dt>Excursion</dt><dd>{selected.length?selected.map(i=>i.name).join(', '):'Choose excursions'}</dd></div>
-    {selected.map(i=><div key={i.id}><dt>{i.name} date</dt><dd>{niceDate(dates[i.id])||'Choose a day'}</dd></div>)}
+    {itinerary.map(i=><div key={i.key}><dt>{i.name} date</dt><dd>{niceDate(i.date)||'Choose a day'}</dd></div>)}
     <div><dt>Guests</dt><dd>{guests.length}</dd></div>
     {selected.length>0&&<><div className="nh-agent-public"><dt>Public price</dt><dd>{money(publicTotal)}</dd></div><div><dt>Guest discount</dt><dd>{guestDiscountPercent}%</dd></div><div><dt>Guest price</dt><dd>{money(guestPrice)}</dd></div></>}
    </dl>
@@ -267,8 +283,9 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
  const q=query.trim().toLowerCase();
  const shown=bookings.filter(b=>{
   const dead=b.status==='Cancelled'||b.status==='Declined';
-  if(view==='cancelled'?!dead:dead||(view==='upcoming'?b.date<today:b.date>=today))return false;
-  return matches(q,b.ref,b.excursion,b.leadGuest,b.agentReference,b.date,b.time,...b.guestNames);
+  const upcoming=b.segments.length?b.segments.some(t=>t.date>=today&&t.status!=='Cancelled'&&t.status!=='Declined'):b.date>=today;
+  if(view==='cancelled'?!dead:dead||(view==='upcoming'?!upcoming:upcoming))return false;
+  return matches(q,b.ref,b.excursion,b.leadGuest,b.agentReference,b.date,b.time,...b.guestNames,...b.segments.flatMap(t=>[t.name,t.date,t.time]));
  });
  if(view==='upcoming')shown.sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));
 

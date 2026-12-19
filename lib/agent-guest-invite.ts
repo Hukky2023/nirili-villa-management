@@ -1,3 +1,4 @@
+import {checkedPackageDates,packageSelection,type PackageDates} from './special-package-booking';
 import {digest,limit,sameOrigin} from './auth';
 import {readRecord,saveRecord} from './operation-records';
 import {loadPartner,can} from './partners';
@@ -5,7 +6,7 @@ import {asAgent,AGENT_SOURCE,agentFromRequest,netPriceCents,text} from './excurs
 import {createExcursionBooking,excursionBookingOptions} from './excursion-booking';
 import {islandToday,validDate} from './guest-catalog';
 
-type Trip={id:string;name:string;date:string;scheduleId?:string;needsFootSizes:boolean};
+type Trip={id:string;name:string;date:string;packageDates?:PackageDates;scheduleId?:string;needsFootSizes:boolean};
 type Invite={agentId:string;trips:Trip[];pickup:string;discount:number;expires:number;results?:{id:string;status:string}[];complete?:boolean;lockUntil?:number;submissionHash?:string};
 const headers={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'};
 const json=(data:any,status=200)=>Response.json(data,{status,headers});
@@ -28,6 +29,10 @@ export async function createGuestInvite(r:Request,body:any){
  if(!Array.isArray(input)||!input.length||input.length>20)throw Error('Select excursions and dates.');
  const trips:Trip[]=input.map((t:any)=>{
   const item=options.items.find((i:any)=>i.id===t.id);
+  if(item?.id==='special-package'&&t.packageDates!==undefined){
+   const dates=checkedPackageDates(t.packageDates,islandToday());
+   return {id:item.id,name:item.name,...packageSelection(dates),needsFootSizes:item.needsFootSizes};
+  }
   if(!item||!validDate(t.date)||t.date<islandToday())throw Error('Choose a valid date for each published excursion.');
   return {id:item.id,name:item.name,date:t.date,needsFootSizes:item.needsFootSizes,...(t.scheduleId?{scheduleId:text(t.scheduleId,120)}:{})};
  });
@@ -39,7 +44,7 @@ export async function createGuestInvite(r:Request,body:any){
 }
 export async function readGuestInvite(token:string){
  try{const {invite,agent}=await getInvite(token);
- return json({agentName:agent.name,trips:invite.trips.map(({id,name,date,needsFootSizes})=>({id,name,date,needsFootSizes})),pickup:invite.pickup,complete:!!invite.complete,results:invite.complete?invite.results:undefined});}
+ return json({agentName:agent.name,trips:invite.trips.map(({id,name,date,needsFootSizes,packageDates})=>({id,name,date,needsFootSizes,packageDates})),pickup:invite.pickup,complete:!!invite.complete,results:invite.complete?invite.results:undefined});}
  catch(e){return json({error:(e as Error).message},400);}
 }
 export async function submitGuestInvite(r:Request,body:any){
@@ -65,7 +70,7 @@ export async function submitGuestInvite(r:Request,body:any){
  try{
  for(let i=results.length;i<invite.trips.length;i++){
   const trip=invite.trips[i],stableToken=await digest(token+':'+i);
-  const result=await createExcursionBooking({...payload,token:stableToken,menuItemId:trip.id,date:trip.date,scheduleId:trip.scheduleId},{
+  const result=await createExcursionBooking({...payload,token:stableToken,menuItemId:trip.id,date:trip.date,packageDates:trip.packageDates,scheduleId:trip.scheduleId},{
    source:AGENT_SOURCE,createdBy:agent.name+' (agent guest link)',savedBy:'agent:'+agent.id,autoConfirm:agent.autoConfirm,guestContactRequired:false,guestEmail:true,guestManageLink:false,
    defaultPickup:invite.pickup,netPrice:cents=>netPriceCents(cents,agent.discountPercent),guestMailPrice:cents=>Math.round(cents*(100-invite.discount)/100),
    extra:{agentId:agent.id,agentName:agent.name,agentPayer:'Agent',agentDiscountPercent:agent.discountPercent,guestDiscountPercent:invite.discount,guest:agent.name+' - '+names[0],leadGuestName:names[0]},

@@ -1,5 +1,7 @@
 'use client';
 
+import PackageTripDates from '../../package-trip-dates';
+import {packageSelection,type PackageDates} from '../../../lib/special-package-booking';
 import {CopyReference,ListSearch} from '../../portal-tools';
 import {matches} from '../../../lib/portal-filters';
 import {useEffect,useMemo,useRef,useState} from 'react';
@@ -20,6 +22,8 @@ const newGuest=():Guest=>({name:'',ageCategory:'adult',footSize:''});
 
 export default function ExternalExcursionBooking(){
  const [data,setData]=useState<PublicData>({}),[selected,setSelected]=useState<Excursion|null>(null);
+ const [packageDates,setPackageDates]=useState<PackageDates>({});
+ const isPackage=selected?.id==='special-package';
  const [date,setDate]=useState(''),[phone,setPhone]=useState(''),[email,setEmail]=useState(''),[hotel,setHotel]=useState(''),[room,setRoom]=useState('');
  const [groupName,setGroupName]=useState(''),[notes,setNotes]=useState(''),[guests,setGuests]=useState<Guest[]>([newGuest()]);
  const [buggyRequested,setBuggyRequested]=useState(false),[privateBoat,setPrivateBoat]=useState(false);
@@ -70,7 +74,7 @@ export default function ExternalExcursionBooking(){
   setBusy(true);setError('');
   try{
    const payload={
-    token:token.current,menuItemId:selected.id,date,guest:guests[0]?.name||'',phone,email,hotel,externalRoom:room,groupName,notes,
+    token:token.current,menuItemId:selected.id,...(isPackage?packageSelection(packageDates):{date}),guest:guests[0]?.name||'',phone,email,hotel,externalRoom:room,groupName,notes,
     guestNames:guests.map(guest=>guest.name),
     guestCategories:guests.map(guest=>guest.ageCategory),
     footSizes:selected.needsFootSizes?guests.map(guest=>guest.footSize.trim()===''?null:Number(guest.footSize)):[],
@@ -97,14 +101,14 @@ export default function ExternalExcursionBooking(){
    <CopyReference value={success.id}/>
    <div className="success-details">
     <span><Sparkles/> {selected?.name}</span>
-    <span><CalendarDays/> {success.packageSegments?.length?success.packageSegments.length+' scheduled trips':(success.date||date)+(success.time?' · '+success.time:'')}</span>
+    <span><CalendarDays/> {success.packageSegments?.length?<>{success.packageSegments.length} TRIPS</>:(success.date||date)+(success.time?' · '+success.time:'')}</span>
     <span><Users/> {guests.length} {guests.length===1?'guest':'guests'}</span>
    </div>
-   {success.packageSegments?.length>0&&<div className="external-package-itinerary"><small>AUTOMATIC PACKAGE ITINERARY</small>{success.packageSegments.map((segment:any,index:number)=><div key={segment.id||index}><b>{index+1}</b><span><strong>{segment.name}</strong><small>{segment.date} · {segment.time}{segment.endTime?'–'+segment.endTime:''} · Maldives time</small>{segment.matchedScheduleName&&segment.matchedScheduleName!==segment.name&&<em>Scheduled on: {segment.matchedScheduleName}</em>}</span><i>Confirmed</i></div>)}</div>}
+   {success.packageSegments?.length>0&&<div className="external-package-itinerary"><small>SPECIAL PACKAGE ITINERARY</small>{success.packageSegments.map((segment:any,index:number)=><div key={segment.id||index}><b>{index+1}</b><span><strong>{segment.name}</strong><small>{segment.date}{segment.time&&<> · {segment.time}{segment.endTime?'–'+segment.endTime:''} · Maldives time</>}</small>{segment.matchedScheduleName&&segment.matchedScheduleName!==segment.name&&<em>Scheduled on: {segment.matchedScheduleName}</em>}</span><i>{segment.status==='Confirmed'?'Confirmed':'Pending'}</i></div>)}</div>}
    <p className="success-note">{success.email?.sent?'Reserve now, pay later. We sent your private View / Manage Excursion link to '+email+'.':'Your excursion booking is saved. Email delivery could not be confirmed, so use the private View / Manage Excursion button below and keep the link.'}</p>
    <div className="external-success-actions">
     {success.manageUrl&&<a className="primary" href={success.manageUrl}>View / Manage Excursion <ArrowRight/></a>}
-    <button onClick={()=>{setSuccess(null);token.current=crypto.randomUUID();}}>Book another excursion <ArrowRight/></button>
+    <button onClick={()=>{setSuccess(null);setPackageDates({});token.current=crypto.randomUUID();}}>Book another excursion <ArrowRight/></button>
     <a href={SITES.main}><ArrowLeft/> Back to Nirili</a>
    </div>
   </section>
@@ -178,7 +182,8 @@ export default function ExternalExcursionBooking(){
      </select>
     </label>
     <div className="form-grid">
-     <label><span>{selected?.id==='special-package'?'Package start date':'Excursion date'}</span><input required type="date" min={data.today||undefined} value={date} onChange={event=>setDate(event.target.value)}/>{selected?.id==='special-package'&&<small>We’ll automatically split the package across compatible available trips from this date onward. If every included activity cannot be covered safely, it stays pending for our excursions team.</small>}</label>
+     {isPackage?<PackageTripDates value={packageDates} change={setPackageDates} minimum={data.today} disabled={busy}/>:
+      <label><span>Excursion date</span><input required type="date" min={data.today||undefined} value={date} onChange={event=>setDate(event.target.value)}/></label>}
      <label><span>Family / group name (optional)</span><input maxLength={100} value={groupName} onChange={event=>setGroupName(event.target.value)} placeholder="e.g. Ahmed family"/></label>
     </div>
 
@@ -219,7 +224,7 @@ export default function ExternalExcursionBooking(){
     </div>
     <p className="external-policy">{data.childPolicy}</p>
     {error&&<p className="form-error" role="alert">{error}</p>}
-    <button className="submit-booking" disabled={busy||!selected||!date}>{busy?'Sending booking…':'Reserve excursion'} <ArrowRight/></button>
+    <button className="submit-booking" disabled={busy||!selected||(!isPackage&&!date)}>{busy?'Sending booking…':'Reserve excursion'} <ArrowRight/></button>
     <p className="privacy-note"><ShieldCheck/> No account needed. We email you a private link to see your trip status, payment, changes and cancellation.</p>
    </form>
   </section>

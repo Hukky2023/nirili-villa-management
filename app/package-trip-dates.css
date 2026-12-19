@@ -1,0 +1,25 @@
+body fieldset.nv-package-dates {
+ display:grid; grid-template-columns:minmax(0,1fr); grid-column:1/-1; gap:10px;
+ width:100%; min-width:0; padding:0; border:0; margin:10px 0 16px;
+}
+body .nv-package-dates legend {
+ padding:0 0 9px; font-size:15px; font-weight:750; color:#11645e;
+}
+body fieldset.nv-package-dates>label {
+ display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px;
+ background:#eef8fa; border:1px solid #cde4e9; padding:13px; margin:0;
+ border-radius:14px; min-width:0; color:#112f32; text-align:left;
+}
+body fieldset.nv-package-dates>label>span {
+ display:flex; gap:9px; flex:1 1 245px; align-items:center;
+ color:#112f32; font-size:15px; font-weight:680; line-height:1.35;
+}
+body fieldset.nv-package-dates>label>span>b {
+ display:grid; place-items:center; width:26px; height:26px; flex:none;
+ background:#086961; color:#fff; border-radius:50%; font-size:13px;
+}
+body fieldset.nv-package-dates input[type=date] {
+ flex:1 1 170px; width:100%; min-width:0; max-width:100%; box-sizing:border-box;
+ border:1px solid #aecdd4; background:#fff; color:#143740; border-radius:10px;
+ min-height:46px; margin:0; font-size:16px; padding:8px 11px; color-scheme:light;
+}

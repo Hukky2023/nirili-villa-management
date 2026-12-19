@@ -18,7 +18,8 @@ import {catalog,plans,nightly,islandToday,validDate,excursionDeparturePassed} fr
 import {loadExcursionMenu} from '../../../lib/excursion-menu';
 import {ensureStandardDailyExcursions} from '../../../lib/excursion-default-schedule';
 import {excursionScheduleLoadForOrder,planSpecialPackageSchedules,specialPackageCoverage} from '../../../lib/excursion-operations';
-import {buildSpecialPackageOrders} from '../../../lib/special-package-booking';
+import {buildSpecialPackageOrders,checkedPackageDates} from '../../../lib/special-package-booking';
+import {planDatedPackage} from '../../../lib/dated-package-schedules';
 import {deactivateSupabaseAccount,deleteLegacySessionsForAccount,ensureSupabaseEmployee,mirrorLegacyAccount,restoreRestaurantOrdersPrimary,updatePublicBookingRequestStatus} from '../../../lib/supabase-bridge';
 import {reconcileRestaurantRoomBills} from '../../../lib/pos-room-billing';
 import {autoPushBookingComAvailability} from '../../../lib/channels';
@@ -227,11 +228,12 @@ else if(b.action==='order'){
  if(b.expectedCents!==undefined&&b.expectedCents!==expectedTotal)throw Error('Price or meal plan changed. Refresh and review the total before ordering.');
  if(item.kind==='excursion'&&(!validDate(b.date)||b.date<today||b.date<s.checkIn||b.date>=s.checkOut))throw Error('Choose an excursion date within your stay, before checkout.');
  if(item.kind==='excursion'&&item.id==='special-package'){
-  const plan=await specialPackagePlanForState(state,b.date,b.quantity);
+  const packageDates=b.packageDates===undefined?undefined:checkedPackageDates(b.packageDates,s.checkIn>today?s.checkIn:today,s.checkOut);
   const createdAt=new Date().toISOString(),resources=excursionResources(state);
   const built=buildSpecialPackageOrders({
    base:{token:b.token,accountId:u.userId,stayId:s.id,guest:s.guest,room:s.room,hotel:'Nirili Villa',kind:'excursion',quantity:b.quantity,notes:b.notes,source:'Guest portal',createdBy:'Guest',createdAt},
-   totalCents:expectedTotal,plan,resources,sourceDate:b.date
+   totalCents:expectedTotal,packageDates,resources,sourceDate:b.date,
+   plan:packageDates?await planDatedPackage(packageDates,b.quantity,state,resources):await specialPackagePlanForState(state,b.date,b.quantity)
   });
   state.orders.push(...built.orders);
  }else{

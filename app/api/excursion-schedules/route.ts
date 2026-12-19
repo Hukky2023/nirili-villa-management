@@ -16,7 +16,8 @@ import {sendGuestPushForExcursionTimeChange} from '../../../lib/web-push';
 import {addGuestNotification} from '../../../lib/guest-notifications';
 import {applyExcursionScheduleTimeChange,excursionTimeChangeMessage} from '../../../lib/excursion-time-change';
 import {autoAssignExcursionOrder} from '../../../lib/excursion-auto-assignment';
-import {buildSpecialPackageOrders} from '../../../lib/special-package-booking';
+import {buildSpecialPackageOrders,checkedPackageDates} from '../../../lib/special-package-booking';
+import {planDatedPackage} from '../../../lib/dated-package-schedules';
 
 import {AGENT_SOURCE,loadAgents,netPriceCents,type Agent} from '../../../lib/excursion-agents';
 async function adminExcursionPartner(id:unknown){
@@ -708,8 +709,11 @@ export async function PATCH(r:Request){
    const guestData={groupName,guestNames:details.guestNames,guestCategories:details.guestCategories,excursionGuestRoster:makeAdminGuestRoster(id,details.guestNames,details.guestCategories),footSizes:details.footSizes};
    state.orders??=[];
    if(item.id==='special-package'){
+    const packageDates=b.packageDates===undefined?undefined:checkedPackageDates(b.packageDates,stay?.checkIn>islandToday()?stay.checkIn:islandToday(),stay?.checkOut);
     let packagePlan:any[]|null=null;
-    if(b.forceUnscheduled!==true&&!privateBoatRequested){
+    if(packageDates&&b.forceUnscheduled!==true&&!privateBoatRequested){
+     packagePlan=await planDatedPackage(packageDates,quantity,state,excursionResources(state));
+    }else if(b.forceUnscheduled!==true&&!privateBoatRequested){
      const packageCandidates:any[]=[];
      for(let offset=0;offset<7;offset++){
       const candidateDate=shiftDate(date,offset);
@@ -737,7 +741,7 @@ export async function PATCH(r:Request){
      source:guestType==='inhouse'?(privateBoatRequested?'Admin · In-house private boat':'Admin · In-house package'):(privateBoatRequested?'Admin · Walk-in private boat':'Admin · Walk-in package'),
      createdBy:user.username,createdAt
     };
-    const built=buildSpecialPackageOrders({base:packageBase,totalCents:quotedCents,plan:packagePlan,resources,sourceDate:date,pendingPrivateBoat:privateBoatRequested});
+    const built=buildSpecialPackageOrders({base:packageBase,totalCents:quotedCents,plan:packagePlan,packageDates,resources,sourceDate:date,pendingPrivateBoat:privateBoatRequested});
     if(partner){let allocated=0;built.orders.forEach((order:any,index:number)=>{const publicPart=index===built.orders.length-1?publicQuotedCents-allocated:Math.floor(publicQuotedCents/built.orders.length);allocated+=publicPart;Object.assign(order,adminPartnerFields(partner,publicPart));});}
     state.orders.push(...built.orders);
     if(partner){const order=state.orders.find((o:any)=>o.id===id);if(order)Object.assign(order,adminPartnerFields(partner,publicQuotedCents));}

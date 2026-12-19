@@ -1,9 +1,11 @@
 'use client';
+import PackageTripDates from './package-trip-dates';
+import {packageSelection,type PackageDates} from '../lib/special-package-booking';
 import {useEffect,useMemo,useState} from 'react';
 import {X} from 'lucide-react';
 import {formatDateDMY} from '../lib/date-format';
 import {excursionChildPolicyText,excursionPriceCents} from '../lib/excursion-children';
-import {excursionDeparturePassed} from '../lib/guest-catalog';
+import {excursionDeparturePassed,islandToday} from '../lib/guest-catalog';
 import {isSnorkelingTrip,PRIVATE_BOAT_SURCHARGE_CENTS} from '../lib/excursion-operations';
 
 type Props={
@@ -33,6 +35,7 @@ const ageLabel=(value:string)=>value==='child'?'Child (3–11)':value==='infant'
 
 export default function AdminExcursionBooking({schedules,sharedBoatGroups,resources,stays,menu,date,onSaved,onMessage,initialScheduleId='',triggerLabel='+ Book guest'}:Props){
  const [open,setOpen]=useState(false),[saving,setSaving]=useState(false),[loadingDay,setLoadingDay]=useState(false),[loadingMenu,setLoadingMenu]=useState(false),[formError,setFormError]=useState('');
+ const [packageDates,setPackageDates]=useState<PackageDates>({});
  const [bookingDate,setBookingDate]=useState(date),[daySchedules,setDaySchedules]=useState<any[]>(schedules),[dayGroups,setDayGroups]=useState<Record<string,any>>(sharedBoatGroups);
  const [form,setForm]=useState<any>(blankForm());
  const [partners,setPartners]=useState<any[]>([]),[loadingPartners,setLoadingPartners]=useState(false);
@@ -82,11 +85,13 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  const choosingOther=form.scheduleId==='__other__';
  const excursionMenu=useMemo(()=>liveMenu.filter((item:any)=>item.kind==='excursion'&&item.active!==false),[liveMenu]);
  const selectedOther=useMemo(()=>choosingOther&&form.menuItemId?excursionMenu.find((item:any)=>item.id===form.menuItemId)||null:null,[choosingOther,excursionMenu,form.menuItemId]);
+ const isPackage=selectedOther?.id==='special-package';
  const group=selected?.sharedBoatKey?dayGroups[selected.sharedBoatKey]:null;
  const booked=Number(group?.bookedPax??selected?.bookedPax??0);
  const capacity=Number(group?.capacity??selected?.capacity??0);
  const remaining=Math.max(0,capacity-booked);
  const inHouse=(stays||[]).filter((s:any)=>s.status==='In House');
+ const packageStay=form.guestType==='inhouse'?inHouse.find(s=>s.id===form.stayId):undefined;
  const totalGuests=Math.max(0,Number(form.quantity)||0);
  const excursionName=selected?.name||selectedOther?.name||'';
  const snorkeling=!!excursionName&&isSnorkelingTrip(excursionName);
@@ -99,7 +104,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  });
  const money=(c:number)=>'$'+((Number(c)||0)/100).toFixed(2);
 
- function reset(){setForm({...blankForm(),scheduleId:initialScheduleId||''});setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups);setFormError('');}
+ function reset(){setPackageDates({});setForm({...blankForm(),scheduleId:initialScheduleId||''});setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups);setFormError('');}
  function fail(message:string){setFormError(message);onMessage('');}
  function close(){if(saving)return;setOpen(false);reset();}
  function resizeGuestArrays(current:any,total:number,categories:string[]){
@@ -158,7 +163,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
   if(needsExtraVessel&&!form.vesselId){fail('This departure does not have enough seats. Choose an extra vessel for this booking.');return;}
   setSaving(true);onMessage('');
   try{
-   const payload=selected?{action:'admin-booking',date:bookingDate,scheduleId:selected.id,recordPastTrip:historical}:{action:'admin-booking-auto',date:bookingDate,menuItemId:selectedOther.id,forceUnscheduled:true};
+   const payload=selected?{action:'admin-booking',date:bookingDate,scheduleId:selected.id,recordPastTrip:historical}:{action:'admin-booking-auto',...(isPackage?packageSelection(packageDates):{date:bookingDate}),menuItemId:selectedOther.id,forceUnscheduled:true};
    const r=await fetch('/api/excursion-schedules',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     ...payload,guestType:form.guestType,partnerId:form.partnerId,stayId:form.stayId,guest:form.guest,hotel:form.hotel,externalRoom:form.externalRoom,phone:form.phone,email:form.email,
     quantity:total,adults:Number(form.adults)||0,children:Number(form.children)||0,infants:Number(form.infants)||0,
@@ -171,7 +176,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
    onMessage(pending
     ?'Excursion booking saved as Awaiting Scheduling. Admin can now assign the vessel, crew and trip time.'
     :'Excursion booking confirmed for '+formatDateDMY(bookingDate)+' at '+(selected?.time||d.booking?.time||'the scheduled time')+' Maldives time.');
-   setOpen(false);reset();if(bookingDate===date)await onSaved();window.dispatchEvent(new Event('services-updated'));
+   setOpen(false);reset();if(bookingDate===date||isPackage)await onSaved();window.dispatchEvent(new Event('services-updated'));
   }catch(e){
    fail((e as Error).message||'Could not save excursion booking.');
   }finally{setSaving(false)}
@@ -188,13 +193,14 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  return <>
   <button type="button" className="excursion-primary-btn admin-excursion-book-trigger" onClick={()=>{setOpen(true);setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups);setForm({...blankForm(),scheduleId:initialScheduleId||''});setFormError('')}}>{triggerLabel}</button>
   {open&&<div className="excursion-schedule-overlay"><form className="excursion-schedule-dialog admin-excursion-booking" onSubmit={submit} noValidate>
-   <header><div><small>ADMIN BOOKING</small><h3>Book excursion on any day</h3><p>{formatDateDMY(bookingDate)} · Add every guest, then confirm a scheduled trip or send it to Awaiting Scheduling.</p></div><button type="button" className="excursion-dialog-close" aria-label="Close" onClick={close}><X/></button></header>
+   <header><div><small>ADMIN BOOKING</small><h3>Book excursion on any day</h3><p>{!isPackage&&formatDateDMY(bookingDate)+' · '}Add every guest, then confirm a scheduled trip or send it to Awaiting Scheduling.</p></div><button type="button" className="excursion-dialog-close" aria-label="Close" onClick={close}><X/></button></header>
    {formError&&<div className="admin-booking-top-error" role="alert" aria-live="assertive"><strong>BOOKING NOT CONFIRMED</strong><span>{formError}</span></div>}
    <div className="excursion-schedule-form-grid">
-    <label>Date<input required type="date" value={bookingDate} onChange={e=>loadDay(e.target.value)}/><small>Change the date to load that day's excursion schedule.</small></label>
+    {!isPackage&&<label>Date<input required type="date" value={bookingDate} onChange={e=>loadDay(e.target.value)}/><small>Change the date to load that day's excursion schedule.</small></label>}
     <label>Available trip<select required disabled={loadingDay} value={form.scheduleId} onChange={e=>{const value=e.target.value;setForm({...form,scheduleId:value,menuItemId:value==='__other__'?form.menuItemId:'',vesselId:'',privateBoatRequested:false});if(value==='__other__')void loadExcursionMenu();}}><option value="">{loadingDay?'Loading trips…':'Choose available trip'}</option>{bookableSchedules.map((trip:any)=>{const tripGroup=trip.sharedBoatKey?dayGroups[trip.sharedBoatKey]:null;const tripBooked=Number(tripGroup?.bookedPax??trip.bookedPax??0);const tripCapacity=Number(tripGroup?.capacity??trip.capacity??0);const left=Math.max(0,tripCapacity-tripBooked);return <option key={trip.id} value={trip.id}>{trip.time} · {trip.name}{excursionDeparturePassed(trip.date,trip.time)?' · Past departure (record only)':''} · {left>0?left+' seat'+(left===1?'':'s')+' left':'FULL · extra vessel required'}</option>})}<option value="__other__">Other trip</option></select><small>{selected?selected.time+' Maldives time · '+remaining+' of '+capacity+' seats available':choosingOther?'Choose the excursion below. Admin will schedule the trip after booking.':'Choose a scheduled trip or Other trip.'}</small></label>
     {historical&&<div className="full admin-child-policy"><strong>Past departure</strong><span>Record guests who actually joined this trip. No new pickup or confirmation email will be sent.</span></div>}
     {choosingOther&&<label>Excursion<select required disabled={loadingMenu} value={form.menuItemId} onChange={e=>setForm({...form,menuItemId:e.target.value,privateBoatRequested:false})}><option value="">{loadingMenu?'Loading excursion menu…':'Choose excursion'}</option>{excursionMenu.map((item:any)=><option key={item.id} value={item.id}>{item.name}</option>)}</select><small>{loadingMenu?'Loading the latest excursion menu…':'All active excursions come directly from the Excursion menu. Other trip bookings go to Awaiting Scheduling.'}</small></label>}
+    {isPackage&&<PackageTripDates value={packageDates} change={setPackageDates} minimum={packageStay?.checkIn>islandToday()?packageStay.checkIn:islandToday()} checkout={packageStay?.checkOut} disabled={saving}/>}
     <label>Guest type<select value={form.guestType} onChange={e=>{const guestType=e.target.value;setForm({...form,guestType,partnerId:'',stayId:'',guest:'',hotel:'',externalRoom:'',phone:'',email:'',buggyRequested:false});if(guestType==='partner')void loadPartners();}}><option value="inhouse">In-house guest</option><option value="walkin">Walk-in guest</option><option value="partner">Partner – Excursion Selling</option></select></label>
     <label>Family / group name<input maxLength={100} placeholder="Optional" value={form.groupName} onChange={e=>setForm({...form,groupName:e.target.value})}/><small>One booking and one combined payment can cover the whole family/group.</small></label>
     <div className="full admin-child-policy"><strong>Children policy</strong><span>{excursionChildPolicyText()}</span></div>
