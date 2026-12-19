@@ -1,5 +1,6 @@
 'use client';
 
+import {CopyReference} from '../../portal-tools';
 import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,CarFront,CheckCircle2,MapPin,Navigation,Users} from 'lucide-react';
 import {SITES} from '../../../lib/public-sites';
@@ -62,6 +63,7 @@ export default function RideSite(){
  return <section className="nh-transfer nh-ride-zone" id="ride">
   {saved&&ride?<div className="nh-ride-track">
    <p className="nh-kicker">Your ride · {ride.id}</p>
+   <CopyReference value={ride.id}/>
    <h2>{ride.status==='Cancelled'?<>Ride <em>cancelled.</em></>:<>{STEP_LABEL[ride.status]||ride.status}<em>.</em></>}</h2>
    <p className="nh-ride-route"><MapPin/> {ride.location} <ArrowRight/> {ride.destination}</p>
    {ride.status!=='Cancelled'&&<ol className="nh-ride-steps">{STEPS.map((step,i)=><li key={step} className={i<stepIndex?'done':i===stepIndex?'current':''}><span/>{STEP_LABEL[step]}</li>)}</ol>}

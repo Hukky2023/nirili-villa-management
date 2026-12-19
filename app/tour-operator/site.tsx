@@ -1,4 +1,6 @@
 "use client";
+import {ListSearch} from '../portal-tools';
+import {matches} from '../../lib/portal-filters';
 import {useEffect,useState} from "react";
 import {ArrowRight,Baby,BedDouble,BriefcaseBusiness,CalendarDays,ChevronDown,ClipboardList,LockKeyhole,LogOut,MapPin,Percent,Search,UserRound,UsersRound,Waves} from "lucide-react";
 import {childAge, childAges, partnerPackagePrice} from "../../lib/partner-package-pricing";
@@ -39,6 +41,7 @@ function packageQuote(form:any, catalog:any) {
 // transfer at the partner's discounts. The portal shell handles sign-in and only shows this to
 // partners allowed to book rooms and packages.
 export default function RoomPackages(){
+ const [search,setSearch]=useState('');
  const [operator,setOperator]=useState<any>(null),[data,setData]=useState<any>(null),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  const [availability,setAvailability]=useState<any>(null),[availabilityBusy,setAvailabilityBusy]=useState(false),[availabilityMessage,setAvailabilityMessage]=useState("");
 
@@ -90,6 +93,7 @@ export default function RoomPackages(){
  }
  const quote=packageQuote(form,data),editQuote=packageQuote(editing,data);
  async function book(e:React.FormEvent){e.preventDefault();setBusy(true);setMessage("");try{const r=await fetch("/api/tour-operator-portal/catalog",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"book-package",...form})}),d:any=await r.json();if(!r.ok)throw Error(d.error);setMessage("Booking "+d.id+" sent to Nirili Villa. Total payable to hotel: "+money(d.totalCents));setForm((x:any)=>({...x,guest:"",phone:"",email:"",packageName:"",notes:"",excursionIds:[],guests:Array.from({length:Number(x.adults)+Number(x.children)},(_,i)=>({name:"",passport:"",age:"",kind:i<Number(x.adults)?"adult":"child"}))}));await load()}catch(e){setMessage((e as Error).message)}finally{setBusy(false)}}
+ const results=(data?.bookings||[]).filter((b:any)=>matches(search,b.guest,b.id,b.room,b.checkIn,b.checkOut,b.meal,b.stayStatus||b.status,b.packageName));
  if(!operator)return <p className="to-message">{message||"Room and package bookings are not enabled for your account."}</p>;
  return <div className="to-shell">
   <details className="to-discount-details">
@@ -147,7 +151,8 @@ export default function RoomPackages(){
   <section className="to-bookings">
    <div className="to-bookings-head"><h2>My bookings</h2></div>
    {manageMessage&&<p className="to-manager-message">{manageMessage}</p>}
-   {!(data?.bookings||[]).length?<p>No bookings yet.</p>:(data.bookings||[]).map((b:any)=><article className="to-booking-card" key={b.id}>
+   <ListSearch value={search} change={setSearch} count={results.length} total={(data?.bookings||[]).length}/>
+  {!(data?.bookings||[]).length?<p>No bookings yet.</p>:results.map((b:any)=><article className="to-booking-card" key={b.id}>
     <div className="to-booking-main"><b>{b.guest}</b><small>{b.id}</small><span>{b.checkIn} → {b.checkOut} · {b.meal}{b.room?" · Room "+b.room:""}</span></div>
     <div className="to-booking-side"><strong>{money(b.estimate)}</strong><span className={"to-booking-status "+String(b.stayStatus||b.status||"").toLowerCase().replace(/\s+/g,"-")}>{b.stayStatus||b.status}</span>
      <div className="to-booking-actions">

@@ -21,6 +21,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Portal searches, stay filters and revision status
+        run: node --experimental-strip-types --test tests/portal-filters.test.mjs tests/portal-render.test.mjs
       - name: Refresh interval and lifecycle regression tests
         run: node --experimental-strip-types --test tests/live-refresh.test.mjs
       - name: Room workspace and checkout buggy regression tests

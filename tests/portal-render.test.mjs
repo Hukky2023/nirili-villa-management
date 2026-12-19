@@ -1,0 +1,47 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {createElement as h} from 'react';
+import {renderToStaticMarkup as render} from 'react-dom/server';
+import * as filters from '../lib/portal-filters.ts';
+
+const require=createRequire(import.meta.url),ts=require('typescript');
+function components(name,lang='en'){
+  const fileName='app/'+name+'.tsx';
+  const result=ts.transpileModule(readFileSync(fileName,'utf8'),{
+    fileName,reportDiagnostics:true,compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  });
+  assert.deepEqual(result.diagnostics.map(d=>d.messageText),[]);
+  const mod={exports:{}};
+  new Function('require','module','exports',result.outputText)(id=>{
+    if(id==='../lib/portal-filters')return filters;
+    if(id==='./ui-language')return {useLanguage:()=>lang};
+    return require(id);
+  },mod,mod.exports);
+  return mod.exports;
+}
+test('staff shortcuts only render destinations provided by the permission filter',()=>{
+  const {StaffShortcuts}=components('staff-tools');
+  const markup=render(h(StaffShortcuts,{items:[{id:'Excursions',label:'Nirili Excursions',group:'Tours'}],current:'Excursions',open:()=>assert.fail()}));
+  assert.match(markup,/Nirili Excursions/);
+  assert.match(markup,/aria-current="page"/);
+  assert.doesNotMatch(markup,/Dashboard|Bookings|Reports|Rooms|Users|Connected Apps/);
+});
+test('empty search shows a result message and a non-submitting reset',()=>{
+  const {ListSearch}=components('portal-tools');
+  const markup=render(h(ListSearch,{total:7,count:0,value:'test',change:()=>assert.fail()}));
+  assert.match(markup,/No matches/);
+  assert.match(markup,/type="button">All/);
+  assert.match(markup,/type="search"/);
+});
+test('guest copy controls render in every supported language and omit empty references',()=>{
+  for(const lang of ['en','zh','it','es','bn','ru','de','fr']){
+    const {CopyReference,PortalTools}=components('portal-tools',lang);
+    assert.equal(render(h(CopyReference,{value:''})),'');
+    const markup=render(h(CopyReference,{value:'SAMPLE'}));
+    assert.match(markup,/type="button"/);
+    assert.match(markup,/role="status">[^<]+</);
+    assert.match(render(h(PortalTools)),/nv-skip/);
+  }
+});

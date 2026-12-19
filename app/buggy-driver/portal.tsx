@@ -1,5 +1,7 @@
 'use client';
 
+import {ListSearch} from '../portal-tools';
+import {matches} from '../../lib/portal-filters';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {BellRing,CheckCircle2,Clock3,MapPin,Phone,Trash2,Users} from 'lucide-react';
 import {startLiveRefresh,REFRESH_INTERVALS} from '../../lib/live-refresh';
@@ -21,6 +23,7 @@ function WhatsAppLogo({size=18}:{size?:number}){
 }
 
 export default function BuggyDriverPortal(){
+ const [search,setSearch]=useState('');
  const [date,setDate]=useState(maldivesToday()),[pickups,setPickups]=useState<any[]>([]),[driver,setDriver]=useState(''),[loading,setLoading]=useState(true),[error,setError]=useState(''),[busy,setBusy]=useState('');
  const request=useRef<AbortController|null>(null);
 
@@ -72,6 +75,8 @@ export default function BuggyDriverPortal(){
 
  const pending=pickups.filter(p=>['Requested','Assigned','Driver on the way','Pending pickup','Waiting for dinner to finish'].includes(p.status)).length,arrived=pickups.filter(p=>['Arrived','Return pickup arrived'].includes(p.status)).length,boarded=pickups.filter(p=>['Boarded','On trip','Going to dinner','Returning','Round trip complete','Completed'].includes(p.status)).length;
 
+ useEffect(()=>{setSearch('')},[date]);
+ const results=pickups.filter(p=>matches(search,p.guest,p.room,p.location,p.destination,p.excursion,p.pickupTime,p.status,p.phone));
  return <main className="buggy-driver">
   <header className="buggy-driver-header"><div><small>NIRILI TOURS · DHIFFUSHI</small><h1>Buggy Driver</h1><p>{driver} · Guest pickup list</p></div><SessionButton signedIn inline/></header>
 
@@ -94,7 +99,8 @@ export default function BuggyDriverPortal(){
 
   <section className="buggy-pickup-panel">
    <div className="buggy-panel-title"><div><small>{displayDate(date)}</small><h2>Guest pickups</h2></div><span>{pickups.length} pickup{pickups.length===1?'':'s'}</span></div>
-   {loading&&!pickups.length?<div className="buggy-empty">Loading pickups…</div>:!pickups.length?<div className="buggy-empty"><strong>No buggy pickups for this date.</strong><span>Confirmed excursion guests who need buggy transport will appear here.</span></div>:<div className="buggy-pickup-list">{pickups.map(p=><article key={p.id} className={'buggy-pickup-card '+p.status.toLowerCase().replace(/\s+/g,'-')}>
+   <ListSearch label="Guest, room, location or time" value={search} change={setSearch} count={results.length} total={pickups.length}/>
+   {loading&&!pickups.length?<div className="buggy-empty">Loading pickups…</div>:!pickups.length?<div className="buggy-empty"><strong>No buggy pickups for this date.</strong><span>Confirmed excursion guests who need buggy transport will appear here.</span></div>:<div className="buggy-pickup-list">{results.map(p=><article key={p.id} className={'buggy-pickup-card '+p.status.toLowerCase().replace(/\s+/g,'-')}>
     <div className="buggy-time"><small>{p.guestRide?'GUEST RIDE':p.roundTrip?'DINNER TRANSFER':'PICKUP'}</small><strong>{p.pickupTime||'Arrange'}</strong><span><Clock3 size={14}/>{p.guestRide?'Requested now':p.romanticDinner?(p.pickupTimingNote||'Pickup time arranged'):p.excursionTime+' excursion'}</span></div>
     <div className="buggy-guest">
      <div className="buggy-name-row"><h3>{p.guest}</h3><span className={'buggy-status '+p.status.toLowerCase().replace(/\s+/g,'-')}>{p.status}</span></div>

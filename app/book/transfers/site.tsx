@@ -1,5 +1,6 @@
 'use client';
 
+import {CopyReference} from '../../portal-tools';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,ArrowUpDown,CalendarDays,CheckCircle2,Clock,MapPin,Search,Ship,ShipWheel,Users} from 'lucide-react';
 import {SITES} from '../../../lib/public-sites';
@@ -102,6 +103,7 @@ export default function TransferBookingSite(){
   {done.kind==='charter'?<><h2>Charter <em>requested.</em></h2><p>The operator checks a boat and crew and confirms on WhatsApp. You pay the operator on the day.</p></>
   :<><h2>Your transfer <em>is booked.</em></h2><p>Your seats are confirmed with the speedboat operator. Show this reference when you board and pay the operator on the boat.</p></>}
   <strong>{done.id}</strong>
+   <CopyReference value={done.id}/>
   <a className="nh-btn nh-btn-primary" href={SITES.main+'/'}>Back to Nirili <ArrowRight/></a>
  </section>;
 

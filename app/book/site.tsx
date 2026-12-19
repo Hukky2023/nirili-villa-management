@@ -1,5 +1,6 @@
 'use client';
 
+import {CopyReference} from '../portal-tools';
 import {useEffect,useRef,useState} from 'react';
 import {ArrowRight,CalendarDays,CheckCircle2,ChevronDown,Globe2,MapPin,ShieldCheck,ShipWheel,Sparkles,Users,ScanEye,X} from 'lucide-react';
 import TimeField24 from '../time-field-24';
@@ -85,6 +86,7 @@ export default function GuestBookingSite(){
    <h1>Your booking has been received.</h1>
    <p>Thank you, {guest}. Reception will review the booking, allocate your room and send your final confirmation by email.</p>
    <div className="success-ref"><small>BOOKING REFERENCE</small><strong>{success.id}</strong></div>
+   <CopyReference value={success.id}/>
    <div className="success-details">
     <span><CalendarDays/> {checkIn} → {checkOut}</span>
     <span><Users/> {pax} {pax===1?'guest':'guests'} · {roomCount} {roomCount===1?'room':'rooms'}</span>

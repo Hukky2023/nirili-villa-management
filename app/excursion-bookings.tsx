@@ -3,6 +3,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {ConfirmedExcursionBooking} from '../lib/excursion-bookings';
 import './excursion-bookings.css';
+import {matches,nextDate} from '../lib/portal-filters';
 import DateFieldDMY from './date-field-dmy';
 import ExcursionBillingActions from './excursion-billing-actions';
 import type {ExcursionPricing} from '../lib/excursion-billing';
@@ -10,11 +11,14 @@ import {walkInExcursionWhatsAppUrl} from '../lib/walkin-excursion-whatsapp';
 type BillingBooking = ConfirmedExcursionBooking & {pricing?: ExcursionPricing; billingHistory?: any[]; canMove?: boolean};
 
 // Bookings opens on the next Maldives calendar day, regardless of device timezone.
-function tomorrowInMaldives(){
+function todayInMaldives(){
   const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Maldives',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
   const part=(key:string)=>parts.find(item=>item.type===key)?.value||'';
   const today=part('year')+'-'+part('month')+'-'+part('day');
-  return new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  return today;
+}
+function tomorrowInMaldives(){
+  return nextDate(todayInMaldives());
 }
 const pageSize = 25;
 const money = (cents: number) => '$' + (cents / 100).toFixed(2);
@@ -104,7 +108,7 @@ export default function ExcursionBookings() {
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return bookings.filter(b => (!date || b.date === date) && (!payment || (b.pricing?.complimentary ? 'Complimentary' : b.paymentStatus) === payment) && (!needle ||
-      [b.id, b.packageGroupId, b.packageName, b.guest, b.groupName, b.phone, b.excursion, b.hotel, b.room, b.vessel, ...b.crew].join(' ').toLowerCase().includes(needle)));
+      matches(needle,b.id,b.packageGroupId,b.packageName,b.guest,b.groupName,b.phone,b.excursion,b.hotel,b.room,b.vessel,...b.crew)));
   }, [bookings, query, date, payment]);
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize)), currentPage = Math.min(page, pages);
   const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -215,7 +219,7 @@ export default function ExcursionBookings() {
     {manageRequests.length>0&&<section className="excursion-manage-requests"><div className="excursion-manage-requests-head"><div><small>GUEST SELF-SERVICE</small><h4>Change & cancellation requests</h4><p>Confirmed external excursion bookings stay unchanged until you approve a guest request.</p></div><strong>{manageRequests.length}</strong></div>{manageMessage&&<p className="excursion-manage-message" role="status">{manageMessage}</p>}<div className="excursion-manage-request-list">{manageRequests.map(item=><article key={item.id}><div><small>{item.id} · {item.bookingId}</small><h5>{item.type==='cancel'?'Cancellation request':'Change request'} · {item.guest}</h5><p><strong>Current:</strong> {item.excursion} · {dateLabel(item.date)}{item.time?' · '+item.time:''} · {item.quantity} guests</p>{item.type==='change'&&item.proposed&&<p><strong>Requested:</strong> {item.proposed.name} · {dateLabel(item.proposed.date)} · {item.proposed.quantity} guests · {item.proposed.hotel}</p>}<small>{item.email}{item.phone?' · '+item.phone:''}</small></div><div className="excursion-manage-request-actions"><button type="button" className="excursion-secondary-btn" disabled={manageBusy===item.id} onClick={()=>decideManageRequest(item,false)}>Reject</button><button type="button" className="excursion-primary-btn" disabled={manageBusy===item.id} onClick={()=>decideManageRequest(item,true)}>{manageBusy===item.id?'Saving…':item.type==='cancel'?'Approve cancellation':'Approve changes'}</button></div></article>)}</div></section>}
     <div className="excursion-booking-filters">
       <label>Search bookings<input type="search" value={query} placeholder="Guest, room, booking reference or excursion" onChange={e => {setQuery(e.target.value); setPage(1);}}/></label>
-      <label>Trip date<DateFieldDMY value={date} onChange={value => {setDate(value); setPage(1);}} ariaLabel="Trip date"/></label><button type="button" className="excursion-secondary-btn" onClick={()=>{setDate(tomorrowInMaldives());setPage(1);}}>Tomorrow</button><button type="button" className="excursion-secondary-btn" onClick={()=>{setDate('');setPage(1);}}>All dates</button>
+      <label>Trip date<DateFieldDMY value={date} onChange={value => {setDate(value); setPage(1);}} ariaLabel="Trip date"/></label><button type="button" className="excursion-secondary-btn" onClick={()=>{setDate(todayInMaldives());setPage(1);}}>Today</button><button type="button" className="excursion-secondary-btn" onClick={()=>{setDate(tomorrowInMaldives());setPage(1);}}>Tomorrow</button><button type="button" className="excursion-secondary-btn" onClick={()=>{setDate('');setPage(1);}}>All dates</button>
       <label>Payment<select value={payment} onChange={e => {setPayment(e.target.value); setPage(1);}}><option value="">All payments</option><option value="Paid">Paid</option><option value="Unpaid">Unpaid</option><option value="Complimentary">Complimentary / Free</option></select></label>
       <button type="button" className="excursion-secondary-btn" disabled={!hasFilters} onClick={clearFilters}>Clear filters</button>
     </div>

@@ -1,4 +1,6 @@
 "use client";
+import {ListSearch} from '../portal-tools';
+import {matches} from '../../lib/portal-filters';
 import {useEffect,useMemo,useState} from "react";
 import BookingConfirmationButton from "./booking-confirmation-button";
 
@@ -7,6 +9,7 @@ const discount=(c:number,p:number)=>Math.max(0,Math.round(c*(100-Math.max(0,Math
 const empty={id:"",guest:"",phone:"",email:"",checkIn:"",checkOut:"",adults:2,children:0,roomType:"",meal:"",addExcursions:false,excursionIds:[] as string[],transfer:"none",packageName:"",notes:""};
 
 export default function TourOperatorBookingManager(){
+ const [search,setSearch]=useState('');
  const [bookings,setBookings]=useState<any[]>([]),[catalog,setCatalog]=useState<any>(null),[edit,setEdit]=useState<any>(null),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  async function refresh(){
   try{
@@ -25,10 +28,12 @@ export default function TourOperatorBookingManager(){
  function startEdit(b:any){setEdit({...empty,...b,addExcursions:(b.excursionIds||[]).length>0,excursionIds:[...(b.excursionIds||[])]});setMessage("");setTimeout(()=>document.querySelector(".to-manage-editor")?.scrollIntoView({behavior:"smooth",block:"start"}),50)}
  async function save(e:React.FormEvent){e.preventDefault();if(!edit||busy)return;setBusy(true);setMessage("");try{const r=await fetch("/api/tour-operator-portal/manage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"modify",...edit})}),d=await r.json();if(!r.ok)throw Error(d.error);if(Array.isArray(d.bookings))setBookings(d.bookings);setMessage("Booking updated and saved. New total: "+money(d.totalCents));setEdit(null);await refresh()}catch(e){setMessage((e as Error).message)}finally{setBusy(false)}}
  async function cancel(b:any){if(busy||!window.confirm("Cancel booking "+b.id+" for "+b.guest+"?"))return;setBusy(true);setMessage("");try{const r=await fetch("/api/tour-operator-portal/manage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"cancel",id:b.id})}),d=await r.json();if(!r.ok)throw Error(d.error);setMessage("Booking "+b.id+" cancelled.");if(edit?.id===b.id)setEdit(null);await refresh()}catch(e){setMessage((e as Error).message)}finally{setBusy(false)}}
+ const results=bookings.filter((b:any)=>matches(search,b.guest,b.id,b.room,b.checkIn,b.checkOut,b.meal,b.stayStatus||b.status,b.packageName));
  return <section className="to-booking-manager">
   <div className="to-manager-head"><div><small>TOUR OPERATOR PORTAL</small><h2>My bookings</h2><p>Modify or cancel a booking before the guest checks in.</p></div></div>
   {message&&<p className="to-manager-message">{message}</p>}
-  <div className="to-manager-list">{!bookings.length?<p>No bookings yet.</p>:bookings.map((b:any)=><article key={b.id}>
+  <ListSearch value={search} change={setSearch} count={results.length} total={bookings.length}/>
+  <div className="to-manager-list">{!bookings.length?<p>No bookings yet.</p>:results.map((b:any)=><article key={b.id}>
    <div><b>{b.guest}</b><small>{b.id} · {b.checkIn} → {b.checkOut} · {b.meal}</small>{b.packageName&&<small>{b.packageName}</small>}</div>
    <div className="to-manager-side"><strong>{money(b.estimate)}</strong><span>{b.stayStatus||b.status}{b.room?" · Room "+b.room:""}</span>{String(b.stayStatus||b.status)==="Confirmed"&&<BookingConfirmationButton booking={b}/>} {b.canManage&&<div className="to-manager-actions"><button type="button" onClick={()=>startEdit(b)}>Modify</button><button type="button" className="danger" onClick={()=>cancel(b)}>Cancel</button></div>}</div>
   </article>)}</div>

@@ -10,6 +10,8 @@ import "./guest-excursion-cleanup.css";
 import "./admin-responsive.css";
 import "./buggy-management.css";
 import "./channel-manager.css";
+import "./portal-usability.css";
+import {PortalTools} from './portal-tools';
 
 // Use the actual device width without disabling pinch-to-zoom.
 export const viewport: Viewport = {
@@ -34,7 +36,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en-GB">
-      <body className="antialiased"><script dangerouslySetInnerHTML={{__html:tabBootstrap}}/><AutoRefresh/>{children}<GuestChat/><SessionButton/></body>
+      <body className="antialiased"><script dangerouslySetInnerHTML={{__html:tabBootstrap}}/><PortalTools/><AutoRefresh/>{children}<GuestChat/><SessionButton/></body>
     </html>
   );
 }

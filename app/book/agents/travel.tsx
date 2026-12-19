@@ -1,4 +1,6 @@
 'use client';
+import {ListSearch} from '../../portal-tools';
+import {matches} from '../../../lib/portal-filters';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowRight,CalendarDays,Car,MapPin,MessageCircle,ShipWheel,Users,X} from 'lucide-react';
 import {Seats,seatsLeft} from '../../seat-map';
@@ -58,7 +60,7 @@ export function Transfers({travel,pickup}:{travel:ReturnType<typeof useTravel>;p
    if(typed&&!traveller)throw Error('Choose the passenger type: tourist, Maldivian or expat.');
    if(picked.length&&picked.length!==need)throw Error('Choose '+need+' seats on the seat map, or tap Choose for me.');
    await send({action:'book-transfer',token:token.current,name,phone,traveller:needsType([sailing])?traveller:'Tourist',adults,children,infants,notes,agentReference:reference,expectedTotal:total,journeys:[{scheduleId:sailing.id,fromStop:sailing.fromStop,toStop:sailing.toStop,date,seats:picked}]});
-   setDone('Seats confirmed with the operator. You can follow the booking below.');token.current=crypto.randomUUID();setPicked([]);setName('');setPhone('');setReference('');setNotes('');
+   setSearch('');setDone('Seats confirmed with the operator. You can follow the booking below.');token.current=crypto.randomUUID();setPicked([]);setName('');setPhone('');setReference('');setNotes('');
   }catch(err){setError((err as Error).message)}finally{setBusy(false)}
  }
  async function cancel(id:string){
@@ -66,6 +68,8 @@ export function Transfers({travel,pickup}:{travel:ReturnType<typeof useTravel>;p
   try{await send({action:'cancel-transfer',bookingId:id});}catch(err){setError((err as Error).message)}
  }
  const transfers:any[]=data?.transfers||[];
+ const [search,setSearch]=useState('');
+ const results=transfers.filter(t=>matches(search,t.id,t.name,t.agentReference,...t.journeys.flatMap((j:any)=>[j.date,j.from,j.to,j.boatName,j.operatorName])));
  return <div className="nh-agent-travel">
   <form className="nh-transfer-form" onSubmit={submit}>
    <div className="nh-step">
@@ -111,7 +115,8 @@ export function Transfers({travel,pickup}:{travel:ReturnType<typeof useTravel>;p
   </aside>
   <section className="nh-agent-list nh-agent-travel-list">
    {!transfers.length&&<div className="nh-agent-empty">No transfers booked yet.</div>}
-   {transfers.map(t=><article key={t.id} className="nh-agent-card">
+   <ListSearch value={search} change={setSearch} count={results.length} total={transfers.length}/>
+   {results.map(t=><article key={t.id} className="nh-agent-card">
     <header><div><small>{t.id}{t.agentReference?' · '+t.agentReference:''}</small><h3>{t.name}</h3></div><span className={'nh-agent-pill is-'+(t.status==='Cancelled'?'cancelled':t.journeys.some((j:any)=>j.status==='Declined')?'request':t.journeys.every((j:any)=>j.status==='Accepted')?'confirmed':'pending')}>{t.status==='Cancelled'?'Cancelled':t.journeys.some((j:any)=>j.status==='Declined')?(t.journeys.some((j:any)=>j.cancelledByOperator)?'Cancelled by operator':'Declined by operator'):t.journeys.every((j:any)=>j.status==='Accepted')?'Confirmed':'Awaiting operator'}</span></header>
     {t.journeys.map((j:any,i:number)=><dl key={i}>
      <div><dt>Departure</dt><dd>{niceDate(j.date)} · {j.depart}</dd></div>
@@ -135,11 +140,13 @@ export function Rides({travel,pickup}:{travel:ReturnType<typeof useTravel>;picku
  useEffect(()=>{token.current=crypto.randomUUID();},[]);
  async function submit(e:React.FormEvent){
   e.preventDefault();if(busy)return;setBusy(true);setError('');setDone('');
-  try{await send({action:'request-ride',token:token.current,name,phone,location:from,destination:to,quantity,notes});setDone('Ride requested. The first available driver will take it; follow it below.');token.current=crypto.randomUUID();setName('');setPhone('');setTo('');setNotes('');}
+  try{await send({action:'request-ride',token:token.current,name,phone,location:from,destination:to,quantity,notes});setSearch('');setDone('Ride requested. The first available driver will take it; follow it below.');token.current=crypto.randomUUID();setName('');setPhone('');setTo('');setNotes('');}
   catch(err){setError((err as Error).message)}finally{setBusy(false)}
  }
  async function cancel(id:string){if(!window.confirm('Cancel this ride?'))return;try{await send({action:'cancel-ride',rideId:id});}catch(err){setError((err as Error).message)}}
  const rides:any[]=data?.rides||[];
+ const [search,setSearch]=useState('');
+ const results=rides.filter(r=>matches(search,r.id,r.guest,r.location,r.destination,r.driver,r.buggyName,r.status));
  return <div className="nh-agent-travel">
   <form className="nh-transfer-form" onSubmit={submit}>
    <div className="nh-step">
@@ -166,7 +173,8 @@ export function Rides({travel,pickup}:{travel:ReturnType<typeof useTravel>;picku
   </aside>
   <section className="nh-agent-list nh-agent-travel-list">
    {!rides.length&&<div className="nh-agent-empty">No rides requested yet.</div>}
-   {rides.map(r=><article key={r.id} className="nh-agent-card">
+   <ListSearch value={search} change={setSearch} count={results.length} total={rides.length}/>
+   {results.map(r=><article key={r.id} className="nh-agent-card">
     <header><div><small>{r.id} · {r.pickupTime}</small><h3>{r.location} → {r.destination}</h3></div><span className={'nh-agent-pill is-'+(r.status==='Cancelled'?'cancelled':r.status==='Requested'?'pending':'confirmed')}>{r.status==='Requested'?'Finding a buggy':r.status}</span></header>
     <dl>
      <div><dt>Guest</dt><dd>{r.guest} · {r.quantity}</dd></div>
