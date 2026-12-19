@@ -12,15 +12,14 @@ import {foodCatalog} from '../../../lib/menu-server';
 import {authDb,currentUser,currentGuestUser,hasPermission,sameOrigin,hashPassword,validPassword} from '../../../lib/auth';
 import {credentialStatement,mirrorCredentialRecord} from '../../../lib/credential-store';
 import {appendAccountHistory} from '../../../lib/account-history';
-import {loadStays,stayKey,folioFor} from '../../../lib/stays';
+import {loadStays,folioFor} from '../../../lib/stays';
 import {activeOnDemandRide,houseBuggyFor} from '../../../lib/buggy-rides';
 import {catalog,plans,nightly,islandToday,validDate,excursionDeparturePassed} from '../../../lib/guest-catalog';
 import {loadExcursionMenu} from '../../../lib/excursion-menu';
 import {ensureStandardDailyExcursions} from '../../../lib/excursion-default-schedule';
 import {excursionScheduleLoadForOrder,planSpecialPackageSchedules,specialPackageCoverage} from '../../../lib/excursion-operations';
 import {buildSpecialPackageOrders} from '../../../lib/special-package-booking';
-import {deactivateSupabaseAccount,deleteLegacySessionsForAccount,ensureSupabaseEmployee,mirrorLegacyAccount,readOperationalRecordPrimary,restoreRestaurantOrdersPrimary,updatePublicBookingRequestStatus} from '../../../lib/supabase-bridge';
-import {updateRoomInventory} from '../../../lib/rooms';
+import {deactivateSupabaseAccount,deleteLegacySessionsForAccount,ensureSupabaseEmployee,mirrorLegacyAccount,restoreRestaurantOrdersPrimary,updatePublicBookingRequestStatus} from '../../../lib/supabase-bridge';
 import {reconcileRestaurantRoomBills} from '../../../lib/pos-room-billing';
 import {autoPushBookingComAvailability} from '../../../lib/channels';
 import {assertBookingDatesOpen} from '../../../lib/booking-closures';
@@ -31,7 +30,7 @@ import {cancelLinkedTransportBookings,staleTransportBookingIds} from '../../../l
 import {cancelTransportPlanBills} from '../../../lib/transport-plan-billing';
 import {dismissGuestNotification,guestNotificationsForAccount} from '../../../lib/guest-notifications';
 import {emitAdminNotification} from '../../../lib/admin-notifications';
-import {bookedPackage,recoverStayPackages,arrangePackageExcursions} from '../../../lib/stay-package';
+import {bookedPackage,arrangePackageExcursions} from '../../../lib/stay-package';
 const MIN_EXCURSION_PAX=1;
 const shiftExcursionDate=(date:string,days:number)=>new Date(Date.parse(date+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
 async function specialPackagePlanForState(state:any,date:string,quantity:number){
@@ -63,7 +62,14 @@ function canUseManagementServices(u:any){
  return u.permissions.some((p:string)=>['guesthouse_reception','excursions_manager','edit_bills','edit_excursions','edit_transfers'].includes(p));
 }
 
-async function loadViewState(){try{const row=await readOperationalRecordPrimary(stayKey);if(row?.payload){const state=recoverStayPackages(row.payload,await loadExcursionMenu());state.requests??=[];state.orders??=[];state.posOrders??=[];state.stays??=[];state.rooms??=[];state.bookingClosures??=[];state.bookingChanges??=[];state.excursionChanges??=[];state.buggyBookings??=[];state.buggyFleet??=[];state.buggyTripHistory??=[];state.buggySettings??={guestRideFareCents:0};state.guestNotifications??=[];try{await restoreRestaurantOrdersPrimary(state);}catch{}reconcileRestaurantRoomBills(state);updateRoomInventory(state);return {state,revision:Number(row.revision)||0};}}catch{}return loadStays();}
+async function loadViewState(){
+ const hotel=await loadStays(await loadExcursionMenu()),state=hotel.state;
+ state.bookingChanges??=[];state.excursionChanges??=[];state.buggyBookings??=[];state.buggyFleet??=[];
+ state.buggyTripHistory??=[];state.buggySettings??={guestRideFareCents:0};state.guestNotifications??=[];
+ try{await restoreRestaurantOrdersPrimary(state);}catch{}
+ reconcileRestaurantRoomBills(state);
+ return hotel;
+}
 function maldivesClock(){
  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Maldives',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date());
  const get=(type:string)=>parts.find((part:any)=>part.type===type)?.value||'00';

@@ -3,7 +3,7 @@ import {credentialStatement,mirrorCredentialRecord} from './credential-store';
 import {stayKey} from './stays';
 import {prepareExtraVesselTrips} from './excursion-extra-vessels';
 import {preserveAccountHistoryStatement} from './account-history';
-import {deactivateSupabaseAccount,deleteOperationalRecordPrimary,mirrorHotelState,mirrorLegacyAccount,mirrorOperationalRecord,saveOperationalRecordPrimary} from './supabase-bridge';
+import {deactivateSupabaseAccount,deleteOperationalRecordPrimary,mirrorHotelState,mirrorLegacyAccount,mirrorOperationalRecord,readOperationalRecordPrimary,saveOperationalRecordPrimary,supabaseBridgeConfigured} from './supabase-bridge';
 export async function prepareStayLogin(state:any,s:any){
  const db=authDb(),username=String(s.room);
  const existing=await db.prepare('SELECT id,role,password_hash,salt FROM accounts WHERE username=?').bind(username).first<any>();
@@ -15,33 +15,42 @@ export async function prepareStayLogin(state:any,s:any){
  if(!s.accountId&&s.legacyFolio!==false)s.legacyFolio=true;s.accountId=id;s.roomLogin=true;s.loginIssuedAt=new Date().toISOString();
  return {id,username,password,hash,name:s.guest,retire:[...retire]};
 }
+async function copyStayToD1(state:any,revision:number,by:string){
+ try{
+  await authDb().prepare('INSERT INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_by=excluded.updated_by WHERE operation_records.revision<excluded.revision')
+   .bind(stayKey,JSON.stringify(state),revision,by).run();
+ }catch{console.warn('Stay mirror needs synchronization',{revision});}
+}
+
 export async function saveStayAccess(state:any,revision:number,by:string,plan:any=null,revoke:string[]=[],documents:{id:string;payload:string}[]=[],removedDocuments:string[]=[],options:{extraVesselsOnly?:boolean}={}){
  const db=authDb(),extra=await prepareExtraVesselTrips(db,state);
  if(options.extraVesselsOnly&&!extra.movedBookings)return true;
- // A unique write marker prevents a failed CAS from matching an identical
- // payload already saved by another request.
- const primaryState={...state,accessWriteId:crypto.randomUUID()},payload=JSON.stringify(primaryState),next=revision+1;
- const simplePrimary=!plan&&revoke.length===0&&documents.length===0&&removedDocuments.length===0&&extra.trips.length===0;
- if(simplePrimary){
-  let primaryRevision=0,primaryAvailable=true;
-  try{primaryRevision=await saveOperationalRecordPrimary(stayKey,primaryState,revision,by);}catch{primaryAvailable=false;}
-  if(primaryAvailable){
-   if(!primaryRevision)return false;
-   try{
-    await db.prepare('INSERT INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_by=excluded.updated_by').bind(stayKey,payload,primaryRevision,by).run();
-   }catch{}
-   try{await mirrorHotelState(primaryState);}catch{}
-   return true;
-  }
- }
- const guard='EXISTS(SELECT 1 FROM operation_records WHERE key=? AND revision=? AND payload=?)';
- const args=[stayKey,next,payload];
+ const primary=supabaseBridgeConfigured();
+ const marker=crypto.randomUUID(),primaryState={...state,accessWriteId:marker},next=revision+1;
+ const hasSideEffects=!!plan||revoke.length>0||documents.length>0||removedDocuments.length>0||extra.scheduleDays.length>0||extra.trips.length>0;
+ // The primary validates its own revision. In D1-only installations the token
+ // belongs to the local state. Never bind the entire hotel to every statement.
+ const guardKey=primary?'internal:stay-transaction':stayKey;
+ const guard="EXISTS(SELECT 1 FROM operation_records WHERE key=? AND revision=? AND json_extract(payload,'$.accessWriteId')=?)";
+ const args=[guardKey,next,marker];
  // If a referenced timetable row changes while preparing an extra trip, retry
  // instead of moving the booking onto stale operational details.
  const dayGuard=extra.scheduleDays.map(()=>" AND (SELECT COUNT(*) FROM operation_records WHERE key LIKE ?)=?").join('');
  const scheduleGuard=dayGuard+extra.scheduleReads.map(()=>" AND EXISTS(SELECT 1 FROM operation_records WHERE key=? AND revision=?)").join('');
  const scheduleArgs=[...extra.scheduleDays.flatMap(day=>[day.pattern,day.count]),...extra.scheduleReads.flatMap(row=>[row.key,row.revision])];
- const writes:any[]=[revision===0?db.prepare('INSERT OR IGNORE INTO operation_records(key,payload,revision,updated_by) VALUES(?,?,1,?)').bind(stayKey,payload,by):db.prepare('UPDATE operation_records SET payload=?,revision=revision+1,updated_by=? WHERE key=? AND revision=?'+scheduleGuard).bind(payload,by,stayKey,revision,...scheduleArgs)];
+ const writes:any[]=[];
+ if(!primary){
+  const payload=JSON.stringify(primaryState);
+  writes.push(revision===0
+   ?db.prepare('INSERT OR IGNORE INTO operation_records(key,payload,revision,updated_by) SELECT ?,?,1,? WHERE 1'+scheduleGuard).bind(stayKey,payload,by,...scheduleArgs)
+   :db.prepare('UPDATE operation_records SET payload=?,revision=revision+1,updated_by=? WHERE key=? AND revision=?'+scheduleGuard).bind(payload,by,stayKey,revision,...scheduleArgs));
+ }else if(hasSideEffects){
+  // A transaction-local fence joins the timetable, account, history and
+  // credential changes without depending on the size or age of the D1 mirror.
+  writes.push(db.prepare('INSERT INTO operation_records(key,payload,revision,updated_by) SELECT ?,?,?,? WHERE 1'+scheduleGuard+
+   ' ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_by=excluded.updated_by')
+   .bind(guardKey,JSON.stringify({accessWriteId:marker}),next,by,...scheduleArgs));
+ }
  // D1 batches are transactional. The same CAS guard covers both records; a
  // failed state save cannot leave a new, empty boat open for guest bookings.
  for(const trip of extra.trips)writes.push(db.prepare('INSERT INTO operation_records(key,payload,revision,updated_by) SELECT ?,?,1,? WHERE '+guard).bind('excursion-schedule:'+trip.date+':'+trip.id,JSON.stringify(trip),by,...args));
@@ -57,12 +66,49 @@ export async function saveStayAccess(state:any,revision:number,by:string,plan:an
  if(plan){writes.push(db.prepare("INSERT INTO accounts(id,username,name,password_hash,salt,role,permissions,active) SELECT ?,?,?,?,?,'guest','[]',1 WHERE "+guard).bind(plan.id,plan.username,plan.name,plan.hash.hash,plan.hash.salt,...args));writes.push(await credentialStatement(plan.id,plan.hash.hash,plan.password,by));}
  for(const doc of documents)writes.push(db.prepare('INSERT INTO operation_records(key,payload,revision,updated_by) SELECT ?,?,1,? WHERE '+guard).bind('passport:'+doc.id,doc.payload,by,...args));
  for(const id of removedDocuments)writes.push(db.prepare('DELETE FROM operation_records WHERE key=? AND '+guard).bind('passport:'+id,...args));
- const result=await db.batch(writes);
- const saved=!!result[0].meta.changes;
+ let saved=false;
+ if(primary){
+  const local=await db.prepare('SELECT revision FROM operation_records WHERE key=?').bind(stayKey).first<any>();
+  if(Number(local?.revision||0)>revision)return false;
+  const before=hasSideEffects?await readOperationalRecordPrimary(stayKey):null;
+  if(hasSideEffects&&(!before?.payload||Number(before.revision)!==revision))return false;
+  let committed:number;
+  try{committed=await saveOperationalRecordPrimary(stayKey,primaryState,revision,by);}
+  catch(error){
+   if(error instanceof Error&&error.message.includes('CAS_CONFLICT'))return false;
+   // A response can be lost after the commit. Only our exact write can proceed.
+   const current=await readOperationalRecordPrimary(stayKey);
+   if(current?.payload?.accessWriteId!==marker||Number(current.revision)!==next)throw Error('Could not verify the booking save. Refresh before retrying.');
+   committed=next;
+  }
+  if(!committed)return false;
+  if(committed!==next)throw Error('Unexpected booking revision. Refresh before retrying.');
+  if(hasSideEffects){
+   let applied=false;
+   try{applied=!!(await db.batch(writes))[0].meta.changes;}
+   catch{
+    // An ambiguous batch response must not undo a committed room login.
+    const receipt=await db.prepare('SELECT payload,revision FROM operation_records WHERE key=?').bind(guardKey).first<any>();
+    if(Number(receipt?.revision)>next)throw Error('Booking changed again. Verify guest access before retrying.');
+    applied=Number(receipt?.revision)===next&&JSON.parse(receipt.payload).accessWriteId===marker;
+   }
+   if(!applied){
+    // Only compensate the exact revision we just wrote, never a later booking.
+    const restored=await saveOperationalRecordPrimary(stayKey,before.payload,next,by);
+    if(!restored)throw Error('Booking changed again. Verify guest access before retrying.');
+    await copyStayToD1(before.payload,restored,by);
+    throw Error('Could not complete the guest access or trip update. Refresh before retrying.');
+   }
+  }
+  await copyStayToD1(primaryState,next,by);
+  saved=true;
+ }else{
+  saved=!!(await db.batch(writes))[0].meta.changes;
+ }
  if(saved){
   try{await Promise.all([
-    mirrorHotelState(state),
-    mirrorOperationalRecord(stayKey,state,revision+1,by),
+    mirrorHotelState(primaryState),
+    ...extra.trips.map(trip=>mirrorOperationalRecord('excursion-schedule:'+trip.date+':'+trip.id,trip,1,by)),
     ...documents.map(doc=>mirrorOperationalRecord('passport:'+doc.id,doc.payload,1,by)),
     ...removedDocuments.map(id=>deleteOperationalRecordPrimary('passport:'+id))
   ]);}catch{}

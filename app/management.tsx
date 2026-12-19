@@ -174,10 +174,13 @@ const open=(m:Module)=>{if(allowed(m))setModule(m);setSide(false)};
 useEffect(()=>{if(role!=="guest"&&new URLSearchParams(window.location.search).has("room"))setModule("Rooms")},[role]);
 useEffect(()=>{
  if(role!=="admin")return;
- const key="nirili-supabase-backfill-v7";
- try{if(sessionStorage.getItem(key)==="1")return;sessionStorage.setItem(key,"1")}catch{}
- const timer=window.setTimeout(()=>{
-  void fetch("/api/supabase-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{});
+ const key="nirili-supabase-backfill-v8";
+ try{if(sessionStorage.getItem(key)==="1")return;}catch{}
+ const timer=window.setTimeout(async()=>{
+  try{
+   const response=await fetch("/api/supabase-sync",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+   if(response.ok&&(await response.json()).ok)sessionStorage.setItem(key,"1");
+  }catch{/* A failed backfill must remain retryable on the next admin visit. */}
  },1200);
  return()=>window.clearTimeout(timer);
 },[role]);

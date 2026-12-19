@@ -17,7 +17,7 @@ import TransportPanel from './transport-panel';
 import {mealItemIncluded} from '../lib/meal-access';
 import {formatDateDMY} from '../lib/date-format';
 const usd=(n:number)=>'$'+(n/100).toFixed(2);
-export function useServices(intervalMs:number=REFRESH_INTERVALS.standard){const [data,setData]=useState<any>(null),[error,setError]=useState('');async function refresh(){try{const r=await fetch('/api/guest-services');const d=await r.json();if(!r.ok)throw Error(d.error);setData(d);setError('');}catch(e){setError((e as Error).message)}}useEffect(()=>{refresh();const stopLive=startLiveRefresh(refresh,intervalMs);return()=>{stopLive()}},[intervalMs]);async function mutate(body:any){const r=await fetch('/api/guest-services',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,revision:data?.revision})});const d=await r.json();if(!r.ok)throw Error(d.error);setData(d);window.dispatchEvent(new Event('services-updated'));return d;}return {data,error,refresh,mutate};}
+export function useServices(intervalMs:number=REFRESH_INTERVALS.standard){const [data,setData]=useState<any>(null),[error,setError]=useState('');async function refresh(){try{const r=await fetch('/api/guest-services');const d=await r.json();if(!r.ok)throw Error(d.error);setData(d);setError('');}catch(e){setError((e as Error).message)}}useEffect(()=>{refresh();const stopLive=startLiveRefresh(refresh,intervalMs);return()=>{stopLive()}},[intervalMs]);async function mutate(body:any,revision=data?.revision){const r=await fetch('/api/guest-services',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,revision})});const d=await r.json();if(!r.ok)throw Error(d.error);setData(d);window.dispatchEvent(new Event('services-updated'));return d;}return {data,error,refresh,mutate};}
 function GuestNotificationFeed({items,onDismiss}:{items:any[];onDismiss:(id:string)=>void}){
  if(!items?.length)return null;
  return <section className="guest-notification-feed" aria-label="Guest notifications"><header><div><Bell/><span><strong><UiText>Recent updates</UiText></strong><small><UiText>Important stay and excursion changes</UiText></small></span></div><b>{items.length}</b></header><div>{items.slice(0,8).map((item:any)=><article key={item.id}><div><strong><UiText>{item.title}</UiText></strong><p><UiText>{item.message}</UiText></p><small>{item.createdAt?new Date(item.createdAt).toLocaleString('en-GB',{timeZone:'Indian/Maldives',hour12:false}):''}</small></div><div className="guest-notification-actions">{item.url&&<UiField as="a" href={item.url}><UiText>View</UiText></UiField>}<UiField as="button" type="button" aria-label="Dismiss notification" onClick={()=>onDismiss(item.id)}><X size={16}/></UiField></div></article>)}</div></section>;
@@ -37,7 +37,16 @@ export function CheckInButton({id}:{id:string}){
     if(!localizedConfirm('Are you sure you want to check out '+current.guest+'?'))return;
     const result=await fetch('/api/stays',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'checkout',id,revision:latest.revision})});const saved=await result.json();if(!result.ok)throw Error(saved.error);
     await refresh();window.dispatchEvent(new Event('services-updated'));setMessage('Guest checked out. Room marked Cleaning.');
-   }else{if(stay?.status==='Checked Out'&&!localizedConfirm('Check '+stay.guest+' back into this booking? Confirm the room is ready for the guest.'))return;await mutate({action:'checkin',id,roomReady:stay?.status==='Checked Out'});setMessage('Guest checked in.');}
+   }else{
+    const response=await fetch('/api/guest-services',{cache:'no-store'}),latest=await response.json();
+    if(!response.ok)throw Error(latest.error);
+    const current=latest.stays.find((s:any)=>s.id===id);
+    if(!current||!stay||['status','room','checkIn','checkOut','guest','pax'].some(key=>current[key]!==stay[key])){
+     await refresh();throw Error('This booking changed. Refresh and try again.');
+    }
+    if(current.status==='Checked Out'&&!localizedConfirm('Check '+current.guest+' back into this booking? Confirm the room is ready for the guest.'))return;
+    await mutate({action:'checkin',id,roomReady:current.status==='Checked Out'},latest.revision);setMessage('Guest checked in.');
+   }
   }catch(e){setMessage((e as Error).message);}finally{setBusy(false);}
  }
  return <><button type="button" className="primary" disabled={busy||!['Confirmed','In House','Checked Out'].includes(stay?.status)} onClick={act}><UiText>{busy?'Saving…':stay?.status==='In House'?'Check Out':'Check In'}</UiText></button>{message&&<p role="status"><UiText>{message}</UiText></p>}</>;

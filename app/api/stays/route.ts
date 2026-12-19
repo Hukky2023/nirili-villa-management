@@ -7,10 +7,9 @@ import {createDirectBooking} from '../../../lib/direct-booking';
 import {prepareStayLogin,saveStayAccess} from '../../../lib/stay-login';
 import {restaurantOnly} from '../../../lib/pos-access';
 import {billPaymentKey} from '../../../lib/bill-payment';
-import {authDb,currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
-import {loadStays,stayView,stayKey,folioFor,projectStayFolios} from '../../../lib/stays';
+import {currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
+import {loadStays,folioFor,projectStayFolios} from '../../../lib/stays';
 import {updateRoomInventory,stayBlocksRoomAvailability} from '../../../lib/rooms';
-import {readOperationalRecordPrimary} from '../../../lib/supabase-bridge';
 import {appendAccountHistory} from '../../../lib/account-history';
 import {autoPushBookingComAvailability} from '../../../lib/channels';
 import {syncTransportBuggy} from '../../../lib/transport-plan';
@@ -24,27 +23,15 @@ function canViewHotel(u:any){
  return u.permissions.some((p:string)=>['guesthouse_reception','edit_bills','excursions_manager','edit_excursions','edit_transfers'].includes(p));
 }
 async function loadHotelPrimary(){
- try{
-  const primary=await readOperationalRecordPrimary(stayKey);
-  if(primary?.payload){
-   const state=recoverStayPackages(primary.payload,await loadExcursionMenu());state.requests??=[];state.orders??=[];state.posOrders??=[];state.stays??=[];state.rooms??=[];state.bookingClosures??=[];updateRoomInventory(state);
-   return {state,revision:Number(primary.revision)||0};
-  }
- }catch{}
- return loadStays();
+ return loadStays(await loadExcursionMenu());
 }
 async function projectStayState(state:any,revision:number){
  recoverStayPackages(state);updateRoomInventory(state);state.requests??=[];state.orders??=[];state.posOrders??=[];state.stays??=[];state.bookingClosures??=[];
  return {...state,revision,stays:await projectStayFolios(state.stays,state.orders)};
 }
 export async function GET(){const u=await currentUser();if(!canViewHotel(u)||restaurantOnly(u))return Response.json({error:'Hotel management access required'},{status:403});try{
- let primary:any=null;
- try{primary=await readOperationalRecordPrimary(stayKey);}catch{}
- if(primary?.payload){
-  const state=recoverStayPackages(primary.payload,await loadExcursionMenu());
-  return Response.json(staffData(u!,await projectStayState(state,Number(primary.revision)||0)),{headers:{'Cache-Control':'no-store'}});
- }
- return Response.json(staffData(u!,await stayView()),{headers:{'Cache-Control':'no-store'}});
+ const {state,revision}=await loadHotelPrimary();
+ return Response.json(staffData(u!,await projectStayState(state,revision)),{headers:{'Cache-Control':'no-store'}});
 }catch{return Response.json({error:'Could not load stays. Please retry.'},{status:503})}}
 export async function POST(r:Request){const u=await currentUser();if(!u||u.role==='guest'||!sameOrigin(r))return Response.json({error:'Staff login required'},{status:403});try{const b=await r.json();const canManageStay=hasPermission(u,'guesthouse_reception')||hasPermission(u,'edit_bills');if(!canManageStay)return Response.json({error:'Reception or bill editing permission is required.'},{status:403});const {state,revision}=await loadHotelPrimary();
 if(b.action==='close-booking-dates'||b.action==='reopen-booking-dates'){
