@@ -126,7 +126,7 @@ async function restUpsert(table:string,rows:any[],onConflict:string){
   if(!rows.length)return [];
   return await sb('/rest/v1/'+table+'?on_conflict='+encodeURIComponent(onConflict),{
     method:'POST',
-    headers:{Prefer:'resolution=merge-duplicates,return=representation'},
+    headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
     body:JSON.stringify(rows)
   },'secret') as any[];
 }
@@ -246,6 +246,48 @@ export async function mirrorLegacyAccounts(rows:LegacyAccountRow[]){
     method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=minimal'},body:JSON.stringify(values)
   },'secret');
   return values.length;
+}
+
+// Account IDs, usernames and emails can each conflict independently. Never
+// remap a login, reactivate it or change a password from the rollback copy.
+export async function backfillMissingAccounts(rows:LegacyAccountRow[]){
+  const result={inserted:0,existing:0,conflicts:0};
+  if(!supabaseBridgeConfigured()||!rows.length)return result;
+  const ids=new Set<string>(),names=new Set<string>(),emails=new Set<string>();
+  const normalized=(value:unknown)=>String(value??'').trim().toLowerCase();
+  let offset=0;
+  for(;;){
+    const page=await restSelect('legacy_accounts','select=id,username,email&order=id.asc&limit=500&offset='+offset);
+    if(!page.length)break;
+    for(const account of page){
+      ids.add(String(account.id));
+      names.add(normalized(account.username));
+      if(account.email)emails.add(normalized(account.email));
+    }
+    offset+=page.length;
+  }
+  const missing=rows.filter(row=>{
+    if(ids.has(row.id)){result.existing++;return false;}
+    if(names.has(normalized(row.username))||(row.email&&emails.has(normalized(row.email)))){
+      result.conflicts++;return false;
+    }
+    return true;
+  });
+  // A login may have been created since the index was read. Isolate only
+  // uniqueness violations. Outages and permission errors must remain visible.
+  async function insert(batch:LegacyAccountRow[]):Promise<void>{
+    if(!batch.length)return;
+    try{result.inserted+=await mirrorLegacyAccounts(batch);}
+    catch(error:any){
+      if(error?.syncCode!=='23505')throw error;
+      if(batch.length===1){result.conflicts++;return;}
+      const middle=Math.floor(batch.length/2);
+      await insert(batch.slice(0,middle));
+      await insert(batch.slice(middle));
+    }
+  }
+  await insert(missing);
+  return result;
 }
 
 type SyncTable='operational_records'|'restaurant_bills';
