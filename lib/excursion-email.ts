@@ -4,7 +4,7 @@ import {excursionManageUrl} from './excursion-manage';
 type MailResult={sent:boolean;id?:string;error?:string};
 export type ExcursionMail={
  email:string;guest:string;reference:string;excursion:string;date:string;time?:string;endTime?:string;
- quantity:number;quotedCents:number;hotel?:string;manageToken?:string;eventId?:string;status?:string;
+ quantity:number;quotedCents:number;guestDiscountPercent?:number;hotel?:string;manageToken?:string;eventId?:string;status?:string;
  requestType?:'change'|'cancel';reason?:string;refundRequiredCents?:number;
  packageSegments?:Array<{name:string;date:string;time:string;endTime?:string;matchedScheduleName?:string}>;
 };
@@ -23,7 +23,11 @@ async function send(input:{to:string;subject:string;html:string;text:string;key:
  }catch{return {sent:false,error:'Email service is temporarily unavailable.'};}
 }
 function shell(title:string,body:string){return `<!doctype html><html><body style="margin:0;background:#f2f8f9;font-family:Arial,sans-serif;color:#153645"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:28px 12px"><tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#fff;border:1px solid #dce9eb;border-radius:20px;overflow:hidden"><tr><td style="background:#0b536c;color:#fff;padding:28px 32px"><div style="font-size:12px;letter-spacing:2px;opacity:.85">NIRILI TOURS · DHIFFUSHI · MALDIVES</div><h1 style="margin:10px 0 0;font-size:30px">${esc(title)}</h1></td></tr><tr><td style="padding:30px 32px">${body}<p style="margin:30px 0 0;color:#71858e;font-size:12px">Arrive as a Guest, Leave as a Friend.</p></td></tr></table></td></tr></table></body></html>`;}
-function table(mail:ExcursionMail){return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:24px 0;background:#eef9f7;border-radius:14px;padding:18px"><tr><td style="padding:6px 0;color:#6a7f88">Booking reference</td><td align="right" style="font-weight:700">${esc(mail.reference)}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">Excursion</td><td align="right">${esc(mail.excursion)}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">Date</td><td align="right">${esc(mail.date)}</td></tr>${mail.time?`<tr><td style="padding:6px 0;color:#6a7f88">Departure</td><td align="right">${esc(mail.time)} Maldives time</td></tr>`:''}<tr><td style="padding:6px 0;color:#6a7f88">Guests</td><td align="right">${mail.quantity}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">Total</td><td align="right" style="font-weight:700">${money(mail.quotedCents)}</td></tr></table>`;}
+function totalLabel(mail:ExcursionMail){
+ if(mail.guestDiscountPercent===undefined)return 'Total';
+ return mail.guestDiscountPercent?'Guest price after '+mail.guestDiscountPercent+'% discount':'Guest price';
+}
+function table(mail:ExcursionMail){return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:24px 0;background:#eef9f7;border-radius:14px;padding:18px"><tr><td style="padding:6px 0;color:#6a7f88">Booking reference</td><td align="right" style="font-weight:700">${esc(mail.reference)}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">Excursion</td><td align="right">${esc(mail.excursion)}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">Date</td><td align="right">${esc(mail.date)}</td></tr>${mail.time?`<tr><td style="padding:6px 0;color:#6a7f88">Departure</td><td align="right">${esc(mail.time)} Maldives time</td></tr>`:''}<tr><td style="padding:6px 0;color:#6a7f88">Guests</td><td align="right">${mail.quantity}</td></tr><tr><td style="padding:6px 0;color:#6a7f88">${esc(totalLabel(mail))}</td><td align="right" style="font-weight:700">${money(mail.quotedCents)}</td></tr></table>`;}
 function packageItinerary(mail:ExcursionMail){
  const segments=Array.isArray(mail.packageSegments)?mail.packageSegments:[];
  if(!segments.length)return '';
@@ -39,8 +43,8 @@ function managePlain(token?:string){return token?'\nView / manage excursion: '+e
 export async function sendExternalExcursionBookedEmail(mail:ExcursionMail):Promise<MailResult>{
  const confirmed=mail.status==='Confirmed';
  const html=shell(confirmed?'Your excursion is booked':'We received your excursion booking',`<p>Dear ${esc(mail.guest)},</p><p>${confirmed?'Your seats are reserved.':'Our excursions team will confirm the trip time, vessel and pickup details.'}</p>${table(mail)}${packageItinerary(mail)}${manageButton(mail.manageToken)}`);
- const plain=`Nirili Tours - ${confirmed?'excursion booked':'booking received'}\n\nReference: ${mail.reference}\nExcursion: ${mail.excursion}\nDate: ${mail.date}\n${mail.time?'Departure: '+mail.time+' Maldives time\n':''}Guests: ${mail.quantity}\nTotal: ${money(mail.quotedCents)}\n${packagePlain(mail)}${managePlain(mail.manageToken)}`;
- return send({to:mail.email,subject:(confirmed?'Excursion confirmed · ':'Excursion booking received · ')+mail.reference,html,text:plain,key:'external-excursion-booked/'+mail.reference});
+ const plain=`Nirili Tours - ${confirmed?'excursion booked':'booking received'}\n\nReference: ${mail.reference}\nExcursion: ${mail.excursion}\nDate: ${mail.date}\n${mail.time?'Departure: '+mail.time+' Maldives time\n':''}Guests: ${mail.quantity}\n${totalLabel(mail)}: ${money(mail.quotedCents)}\n${packagePlain(mail)}${managePlain(mail.manageToken)}`;
+ return send({to:mail.email,subject:(confirmed?'Excursion confirmed · ':'Excursion booking received · ')+mail.reference,html,text:plain,key:(confirmed&&mail.guestDiscountPercent!==undefined?'partner-excursion-confirmed/':'external-excursion-booked/')+mail.reference});
 }
 export async function sendExternalExcursionRequestEmail(mail:ExcursionMail):Promise<MailResult>{
  const cancelling=mail.requestType==='cancel',title=cancelling?'Cancellation request received':'Excursion change request received';

@@ -1,5 +1,7 @@
 'use client';
 
+import {GuestEmailWarning,PartnerGuestPrice} from '../../partner-guest-price';
+import {guestDiscountPercent as parseDiscount,guestPriceCents} from '../../../lib/guest-excursion-price';
 import PackageTripDates from '../../package-trip-dates';
 import {packageItinerary,packageSelection,type PackageDates} from '../../../lib/special-package-booking';
 import {matches} from '../../../lib/portal-filters';
@@ -16,7 +18,7 @@ type Booking={
  editableTrips?:EditableTrip[];
  ref:string;excursion:string;date:string;time:string;endTime:string;status:'Confirmed'|'Pending'|'Cancelled'|'Declined';
  cancelRequested:boolean;leadGuest:string;guestNames:string[];guests:number;adults:number;children:number;infants:number;
- pickup:string;room:string;phone:string;agentReference:string;notes:string;netCents:number;publicCents:number;paidCents:number;balanceCents:number;createdAt:string;
+ pickup:string;room:string;phone:string;agentReference:string;notes:string;netCents:number;publicCents:number;guestCents?:number;guestDiscountPercent?:number;paidCents:number;balanceCents:number;createdAt:string;
  segments:{id:string;name:string;date:string;time:string;status:string}[];
 };
 
@@ -108,7 +110,7 @@ function PartnerSchedules({onBook}:{onBook:(choice:{id:string;date:string;itemId
 
 function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,scheduleChoice}:{agent:Agent;items:Item[];today:string;surcharge:number;onBooked:()=>void;onViewBookings:()=>void;scheduleChoice:{id:string;date:string;itemId:string}|null}){
  const [itemIds,setItemIds]=useState<string[]>(scheduleChoice?[scheduleChoice.itemId]:[]),[dates,setDates]=useState<Record<string,string>>(scheduleChoice?{[scheduleChoice.itemId]:scheduleChoice.date}:{}),[guests,setGuests]=useState<Guest[]>([newGuest()]);
- const [pickup,setPickup]=useState(agent.pickup),[email,setEmail]=useState(''),[room,setRoom]=useState(''),[phone,setPhone]=useState(''),[guestDiscount,setGuestDiscount]=useState('0'),[notes,setNotes]=useState('');
+ const [pickup,setPickup]=useState(agent.pickup),[email,setEmail]=useState(''),[room,setRoom]=useState(''),[phone,setPhone]=useState(''),[guestDiscount,setGuestDiscount]=useState(''),[notes,setNotes]=useState('');
  const [privateBoat,setPrivateBoat]=useState(false),[buggy,setBuggy]=useState(false);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[done,setDone]=useState<any>(null);
  const [shareUrl,setShareUrl]=useState(''),[sharing,setSharing]=useState(false);
@@ -128,14 +130,16 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  const groups=useMemo(()=>[...new Set(items.map(i=>i.group||'Excursions'))],[items]);
  const canPrivate=guests.length>=4;
  const extra=privateBoat&&canPrivate?surcharge:0;
- const publicTotal=selected.reduce((sum,i)=>sum+priceFor(i.cents,i.pricingUnit,guests)+extra,0);
- const netTotal=selected.reduce((sum,i)=>sum+Math.round((priceFor(i.cents,i.pricingUnit,guests)+extra)*(100-agent.discountPercent)/100),0);
- const guestDiscountPercent=Math.min(100,Math.max(0,Number(guestDiscount)||0));
- const guestPrice=Math.round(publicTotal*(100-guestDiscountPercent)/100);
+ const quotes=selected.map(i=>priceFor(i.cents,i.pricingUnit,guests)+extra);
+ const publicTotal=quotes.reduce((sum,cents)=>sum+cents,0);
+ const netTotal=quotes.reduce((sum,cents)=>sum+Math.round(cents*(100-agent.discountPercent)/100),0);
+ const guestDiscountPercent=parseDiscount(guestDiscount);
+ const guestPrice=quotes.reduce((sum,cents)=>sum+guestPriceCents(cents,guestDiscountPercent??0),0);
+ const pricing={value:guestDiscount,change:setGuestDiscount,price:money(guestPrice),invalid:guestDiscountPercent===null,disabled:busy||sharing};
  const setGuest=(i:number,patch:Partial<Guest>)=>setGuests(list=>list.map((g,n)=>n===i?{...g,...patch}:g));
 
  async function shareGuestForm(){
-  if(sharing)return;setSharing(true);setError('');setShareUrl('');
+  if(sharing||busy||pricing.invalid)return;setSharing(true);setError('');setShareUrl('');
   try{
    if(!selected.length||itinerary.some(t=>!t.date||t.date<today))throw Error('Select excursions and a valid date for each.');
    const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create-invite',pickup,guestDiscountPercent,trips:selected.map(i=>({id:i.id,...selection(i)}))})});
@@ -144,10 +148,11 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
   }catch(e){setError((e as Error).message);}finally{setSharing(false);}
  }
  async function submit(e:React.FormEvent){
-  e.preventDefault();if(busy)return;setBusy(true);setError('');
+  e.preventDefault();if(busy||sharing||pricing.invalid)return;setBusy(true);setError('');
   try{
    if(!selected.length)throw Error('Select at least one published excursion.');
    if(itinerary.some(t=>!t.date||t.date<today))throw Error('Choose a valid date for every selected excursion.');
+   let emailFailed=false;
    const references:string[]=[];
    const statuses:string[]=[];
    const tripDates:{name:string;date:string;time?:string;status?:string}[]=[];
@@ -162,17 +167,18 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d:any=await r.json().catch(()=>({}));
     if(!r.ok)throw Error((references.length?references.length+' excursion(s) saved ('+references.join(', ')+'). ':'')+(d.error||'Could not book '+chosen.name+'.'));
+    if(d.booking.email?.sent===false)emailFailed=true;
     references.push(d.booking.id);
     statuses.push(d.booking.status);
     if(d.booking.packageSegments?.length)tripDates.push(...d.booking.packageSegments);
     else tripDates.push({name:chosen.name,date:d.booking.date||dates[chosen.id],time:d.booking.time,status:d.booking.status});
    }
-   setDone({id:references.join(', '),refs:references,status:statuses.every(s=>s==='Confirmed')?'Confirmed':'Pending',excursion:selected.map(i=>i.name).join(' + '),date:tripDates[0]?.date||'',time:tripDates[0]?.time,tripDates,guests:guests.length,pickup,phone});
+   setDone({emailFailed,id:references.join(', '),refs:references,status:statuses.every(s=>s==='Confirmed')?'Confirmed':'Pending',excursion:selected.map(i=>i.name).join(' + '),date:tripDates[0]?.date||'',time:tripDates[0]?.time,tripDates,guests:guests.length,pickup,phone});
    onBooked();
    document.getElementById('book')?.scrollIntoView({behavior:'smooth'});
   }catch(err){setError((err as Error).message);void onBooked();}finally{setBusy(false);}
  }
- function again(){setDone(null);token.current=crypto.randomUUID();setItemIds([]);setDates({});setPackageDates({});setGuests([newGuest()]);setRoom('');setPhone('');setEmail('');setGuestDiscount('0');setNotes('');setPrivateBoat(false);setBuggy(false);}
+ function again(){setDone(null);token.current=crypto.randomUUID();setItemIds([]);setDates({});setPackageDates({});setGuests([newGuest()]);setRoom('');setPhone('');setEmail('');setGuestDiscount('');setNotes('');setPrivateBoat(false);setBuggy(false);}
 
  if(done){
   const confirmed=done.status==='Confirmed',message=voucher({ref:done.id,excursion:done.excursion,date:done.date,time:done.time,segments:done.tripDates.length>1?done.tripDates:undefined,pickup:done.pickup,guests:done.guests},agent);
@@ -182,6 +188,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
    <h2>{confirmed?<>Your guests are <em>on board.</em></>:<>We&rsquo;re <em>on it.</em></>}</h2>
    <p>{confirmed?'Your selected excursions are confirmed.':'Your excursion requests were received. Check My bookings for scheduling updates.'}</p><ul>{(done.tripDates||[]).map((trip:{name:string;date:string;time?:string;status?:string},index:number)=><li key={index}>{trip.name} — {niceDate(trip.date)}{trip.time?' · '+trip.time:''}{trip.status?' · '+trip.status:''}</li>)}</ul>
    <strong>{done.id}</strong>
+   {done.emailFailed&&<GuestEmailWarning/>}
    <div className="nh-hero-actions">
     <a className="nh-btn nh-btn-outline" href={done.phone?waLink(done.phone,message):'https://wa.me/?text='+encodeURIComponent(message)} target="_blank" rel="noopener noreferrer"><MessageCircle size={16}/> Send to guest</a>
     <button type="button" className="nh-btn nh-btn-outline" onClick={onViewBookings}>My bookings</button>
@@ -209,7 +216,8 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     {selected.length>0&&<div className="nh-agent-trip-dates"><h3>Choose a date for each excursion</h3>{selected.map(i=>i.id==='special-package'
      ?<PackageTripDates key={i.id} value={packageDates} change={setPackageDates} minimum={today} disabled={busy||sharing}/>
      :<label key={i.id} className="nh-agent-trip-date"><span>{i.name}</span><input required type="date" min={today||undefined} value={dates[i.id]||''} onChange={e=>setDates(current=>({...current,[i.id]:e.target.value}))}/></label>)}</div>}
-    {selected.length>0&&<div style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-outline" disabled={sharing||busy} onClick={()=>void shareGuestForm()}>{sharing?'Creating link…':'Share guest booking form'}</button><p className="nh-hint">Let your guest enter their own details and submit the booking. Link valid for 7 days.</p>{shareUrl&&<div style={{display:'grid',gap:8}}><input readOnly aria-label="Guest booking link" value={shareUrl}/><a className="nh-btn nh-btn-outline" href={'https://wa.me/?text='+encodeURIComponent('Please fill in your excursion booking: '+shareUrl)} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a><button type="button" className="nh-btn nh-btn-outline" onClick={()=>navigator.clipboard.writeText(shareUrl).catch(()=>setError('Select and copy the link above.'))}>Copy link</button></div>}</div>}
+    {selected.length>0&&<PartnerGuestPrice {...pricing}/>}
+    {selected.length>0&&<div style={{margin:'12px 0'}}><button type="button" className="nh-btn nh-btn-outline" disabled={sharing||busy||pricing.invalid} onClick={()=>void shareGuestForm()}>{sharing?'Creating link…':'Share guest booking form'}</button><p className="nh-hint">Let your guest enter their own details and submit the booking. Link valid for 7 days.</p>{shareUrl&&<div style={{display:'grid',gap:8}}><input readOnly aria-label="Guest booking link" value={shareUrl}/><a className="nh-btn nh-btn-outline" href={'https://wa.me/?text='+encodeURIComponent('Please fill in your excursion booking: '+shareUrl)} target="_blank" rel="noopener noreferrer">Share on WhatsApp</a><button type="button" className="nh-btn nh-btn-outline" onClick={()=>navigator.clipboard.writeText(shareUrl).catch(()=>setError('Select and copy the link above.'))}>Copy link</button></div>}</div>}
     <div className="nh-fields">
      <label><span><MapPin/>Pickup point</span><input required maxLength={150} value={pickup} onChange={e=>setPickup(e.target.value)}/></label>
     </div>
@@ -231,10 +239,9 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
    </div>
    <div className="nh-step">
     <h3>Booking details</h3>
-    <div className="nh-fields nh-fields-3">
+    <div className="nh-fields">
      <label><span>Guest room (optional)</span><input maxLength={50} value={room} onChange={e=>setRoom(e.target.value)}/></label>
      <label><span>Guest WhatsApp (optional)</span><input maxLength={30} inputMode="tel" value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+44 7XXX XXXXXX"/></label>
-     <label><span>Guest discount (%)</span><input type="number" min="0" max="100" step="0.01" inputMode="decimal" value={guestDiscount} onChange={e=>setGuestDiscount(e.target.value)}/></label>
     </div>
     {canPrivate&&<label className="nh-agent-check"><input type="checkbox" checked={privateBoat} onChange={e=>setPrivateBoat(e.target.checked)}/><span>Private boat for this group<small>Adds {money(surcharge)} before your discount. Our team confirms the time.</small></span></label>}
     <label className="nh-agent-check"><input type="checkbox" checked={buggy} onChange={e=>setBuggy(e.target.checked)}/><span>Buggy pickup from the guest house<small>We collect the group from the pickup point.</small></span></label>
@@ -242,7 +249,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
    </div>
    {error&&<p className="nh-error" role="alert">{error}</p>}
    <p className="nh-fare-inline"><span>You pay Nirili</span><strong>{selected.length?money(netTotal):'—'}</strong></p>
-   <button className="nh-btn nh-btn-primary nh-transfer-submit" disabled={busy||sharing||!selected.length}>{busy?'Sending…':agent.autoConfirm?'Book excursions':'Send booking requests'} <ArrowRight/></button>
+   <button className="nh-btn nh-btn-primary nh-transfer-submit" disabled={busy||sharing||!selected.length||pricing.invalid}>{busy?'Sending…':agent.autoConfirm?'Book excursions':'Send booking requests'} <ArrowRight/></button>
   </form>
   <aside className="nh-fare">
    <p className="nh-kicker">Booking summary</p>
@@ -250,7 +257,10 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     <div><dt>Excursion</dt><dd>{selected.length?selected.map(i=>i.name).join(', '):'Choose excursions'}</dd></div>
     {itinerary.map(i=><div key={i.key}><dt>{i.name} date</dt><dd>{niceDate(i.date)||'Choose a day'}</dd></div>)}
     <div><dt>Guests</dt><dd>{guests.length}</dd></div>
-    {selected.length>0&&<><div className="nh-agent-public"><dt>Public price</dt><dd>{money(publicTotal)}</dd></div><div><dt>Guest discount</dt><dd>{guestDiscountPercent}%</dd></div><div><dt>Guest price</dt><dd>{money(guestPrice)}</dd></div></>}
+    {selected.length>0&&<>
+     <div className={guestDiscountPercent&&guestPrice<publicTotal?'nh-agent-public':''}><dt>Public price</dt><dd>{money(publicTotal)}</dd></div>
+     <PartnerGuestPrice {...pricing} summary/>
+    </>}
    </dl>
    <div className="nh-fare-total"><span>You pay Nirili{agent.discountPercent?` (${agent.discountPercent}% partner rate)`:''}</span><strong>{selected.length?money(netTotal):'—'}</strong></div>
    <small>Children under 3 travel free; ages 3–11 pay half. Your guest pays you and you settle with Nirili Tours each month.</small>
@@ -326,6 +336,10 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
     <div><dt>Departure</dt><dd>{b.time?b.time+(b.endTime?'–'+b.endTime:''):'To be confirmed'}</dd></div>
     <div><dt>Guests</dt><dd>{b.guests} · {b.adults} adult{b.adults===1?'':'s'}{b.children?` · ${b.children} child${b.children===1?'':'ren'}`:''}{b.infants?` · ${b.infants} under 3`:''}</dd></div>
     <div><dt>Pickup</dt><dd>{b.pickup||agent.pickup}{b.room?' · room '+b.room:''}</dd></div>
+    {b.guestCents!==undefined&&<>
+     <div><dt>Guest discount</dt><dd>{b.guestDiscountPercent}%</dd></div>
+     <div><dt>Guest price</dt><dd>{money(b.guestCents)}</dd></div>
+    </>}
     <div><dt>You pay Nirili</dt><dd>{b.status==='Cancelled'||b.status==='Declined'?'—':money(b.netCents)}</dd></div>
     <div><dt>Settled</dt><dd>{b.status==='Confirmed'?(b.balanceCents===0&&b.netCents>0?'Paid':money(b.paidCents)+' paid'):'—'}</dd></div>
    </dl>

@@ -103,3 +103,24 @@
 .nh-agent-travel .nh-agent-tabs{margin-bottom:4px}
 @media(max-width:1000px){.nh-agent-travel{grid-template-columns:1fr}.nh-agent-travel .nh-fare{position:static}}
 .nh-agent-terms{margin:0;font-size:14px;color:var(--ink-soft)}
+
+/* Both price controls edit the same discount. Keep the summary usable on small screens. */
+.nh-guest-quote,.nh-fare dl .nh-guest-price,.nh-fare dl .nh-guest-discount{
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;overflow-wrap:anywhere
+}
+.nh-guest-quote{padding:16px;margin:18px 0;border-radius:14px;color:#113c3b;background:#e8f6f3;font-size:15px;font-weight:600}
+.nh-guest-quote label{margin:0}
+.nh-guest-quote strong,.nh-guest-price strong{font-size:20px;text-align:right;font-weight:700}
+.nh-guest-percent{display:flex;align-items:center;gap:6px;justify-self:end;font-weight:600}
+.nh-guest-percent input,.nh-transfer-form .nh-guest-percent input{
+ box-sizing:border-box;width:82px;background:white;color:#103b3a;border:1px solid #7daaa4;border-radius:10px;
+ min-height:46px;padding:9px 6px;text-align:center;font:inherit;font-size:16px;font-variant-numeric:tabular-nums
+}
+.nh-guest-percent input:focus{outline:3px solid #47c5ba;outline-offset:2px}
+.nh-guest-percent input[aria-invalid=true]{border:2px solid #cb4531}
+.nh-fare dl .nh-guest-price dd{display:contents}
+.nh-guest-quote small,.nh-guest-price small{grid-column:1/-1;font-size:13px;line-height:1.45;font-weight:400;text-align:left}
+.nh-guest-quote small{color:#325b59}
+.nh-guest-price small,.nh-agent-wrap .nh-fare .nh-kicker{color:#d8f5ef}
+.nh-guest-quote .is-error{color:#982917}
+.nh-guest-price .is-error{color:#ffdcbd}

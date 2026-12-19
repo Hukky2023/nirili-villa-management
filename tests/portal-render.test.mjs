@@ -58,3 +58,22 @@ test('Special Package renders three labelled, required dates with stay limits',(
  assert.equal(markup.match(/max="2030-01-08"/g)?.length,3);
  assert.match(markup,/Shark Snorkeling.*Turtle Snorkeling.*2030-01-07.*Sandbank.*Coral Garden.*2030-01-03.*Dolphin Watching.*Fishing with Dinner.*2030-01-06/);
 });
+
+test('partner discount inputs and live guest prices render in both locations in all portal languages',()=>{
+ for(const lang of ['en','zh','it','es','bn','ru','de','fr']){
+  const {PartnerGuestPrice,GuestEmailWarning}=components('partner-guest-price',lang);
+  for(const summary of [true,false]){
+   const props={summary,price:'$198',value:'10',invalid:false,disabled:false,change:()=>assert.fail()};
+   const markup=render(h(PartnerGuestPrice,props));
+   assert.match(markup,/inputMode="decimal"/i);
+   assert.match(markup,/value="10"/);
+   assert.match(markup,/aria-live="polite"/);
+   assert.match(markup,/\$198/);
+   assert.match(markup,/<label for=/);
+   const invalid=render(h(PartnerGuestPrice,{...props,invalid:true,value:'101'}));
+   assert.match(invalid,/aria-invalid="true"/);
+   assert.doesNotMatch(invalid,/\$198/);
+  }
+  assert.match(render(h(GuestEmailWarning)),/role="alert"/);
+ }
+});

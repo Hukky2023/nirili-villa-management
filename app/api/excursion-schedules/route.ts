@@ -1,3 +1,4 @@
+import {sendPartnerConfirmation} from '../../../lib/partner-confirmation';
 import {isManualExcursionSchedule} from '../../../lib/manual-excursion-schedule';
 import {authDb,currentUser,hasPermission,sameOrigin} from '../../../lib/auth';
 import {loadStays,stayKey} from '../../../lib/stays';
@@ -155,12 +156,15 @@ export async function GET(r:Request){
   const recoveredOrders:any[]=[];
   for(const order of state.orders||[]){
    if(order?.kind!=='excursion'||order.date!==date||order.status==='Cancelled'||order.approvalStatus!=='Pending'||order.unscheduledRequest!==true)continue;
+   // A schedule refresh must not confirm a request that still needs staff approval.
+   if(order.partnerApprovalRequired===true)continue;
    if(await autoAssignExcursionOrder(state,order))recoveredOrders.push(order);
   }
   if(recoveredOrders.length){
    const saved=await saveStayAccess(state,loaded.revision,'system:excursion-auto-reconcile');
    if(!saved)throw Error('Excursion bookings changed during automatic schedule recovery. Refresh and try again.');
    for(const order of recoveredOrders){
+    await sendPartnerConfirmation(state.orders,order);
     if(order.source==='External guest website'&&order.email&&order.manageToken)try{
      await sendExternalExcursionUpdatedEmail({
       email:order.email,guest:order.guest,reference:order.packageGroupId||order.id,excursion:order.packageName||order.name,
@@ -387,6 +391,7 @@ export async function PATCH(r:Request){
    const {state,revision}=await loadStays();
    const order=(state.orders||[]).find((o:any)=>o.id===requestId&&o.kind==='excursion');
    if(!order||['Cancelled','Departed','Completed'].includes(String(order.status||''))||['Cancelled','Declined'].includes(String(order.approvalStatus||'')))return Response.json({error:'This excursion request is no longer available.'},{status:409});
+   const previouslyPending=order.approvalStatus==='Pending';
    if(order.privateBoatRequested||isRomanticBeachDinner(order))return Response.json({error:'Private boat or dinner requests require their own trip.'},{status:400});
    const all=(await schedulesForDate(order.date)).filter((s:any)=>s.status!=='Cancelled');
    const schedule=all.find((s:any)=>String(s.id)===scheduleId);
@@ -407,6 +412,7 @@ export async function PATCH(r:Request){
    order.reviewedAt=now;order.reviewedBy=user.username;order.guestNotified=false;
    const saved=await saveStayAccess(state,revision,user.userId);
    if(!saved)return Response.json({error:'Another booking update occurred. Refresh and try again.'},{status:409});
+   if(previouslyPending)await sendPartnerConfirmation(state.orders,order);
    return Response.json({ok:true,requestId,scheduleId,remainingSeats:load.remaining-quantity});
   }
   if(b.action==='cancel-schedule'){
@@ -542,6 +548,7 @@ export async function PATCH(r:Request){
    const saved=await saveStayAccess(state,revision,user.userId);
    if(!saved)return Response.json({error:'Another update was saved at the same time. Reload and try again.'},{status:409});
    if(order.source==='External guest website'&&order.email&&order.manageToken)try{await sendExternalExcursionUpdatedEmail({email:order.email,guest:order.guest,reference:order.id,excursion:order.name,date:order.date,time:order.time,quantity:Number(order.quantity)||0,quotedCents:Number(order.quotedCents)||0,hotel:order.hotel,manageToken:order.manageToken,eventId:'schedule-'+now});}catch{}
+   await sendPartnerConfirmation(state.orders,order);
    return Response.json({ok:true,booking:{id:order.id,status:'Confirmed',time:order.time,serviceType:order.serviceType,buggyRoundTrip:order.buggyRoundTrip}});
   }
 
@@ -596,6 +603,7 @@ export async function PATCH(r:Request){
    }
    try{await mirrorExcursionScheduleRecord(key,{...record,revision:1,updatedBy:user.userId});}catch{}
    if(order.source==='External guest website'&&order.email&&order.manageToken)try{await sendExternalExcursionUpdatedEmail({email:order.email,guest:order.guest,reference:order.packageGroupId||order.id,excursion:order.packageName||order.name,date:order.date,time:order.time,endTime:order.endTime,quantity:Number(order.quantity)||0,quotedCents:Number(order.packageTotalCents)||Number(order.quotedCents)||0,hotel:order.hotel,manageToken:order.manageToken,eventId:'schedule-'+scheduleId});}catch{}
+   if(previouslyPending)await sendPartnerConfirmation(state.orders,order);
    return Response.json({ok:true,booking:{id:order.id,status:'Confirmed'},schedule:{...record,revision:1}},{status:201});
   }
 
@@ -875,6 +883,7 @@ export async function PATCH(r:Request){
   }else{order.cents=0;order.status='Cancelled';}
   const saved=await saveStayAccess(state,revision,user.userId);
   if(!saved)return Response.json({error:'Another update was saved. Reload and try again.'},{status:409});
+  if(decision==='Approved')await sendPartnerConfirmation(state.orders,order);
   return Response.json({ok:true,decision,scheduleId:order.scheduleId,extraVesselTrip:!!order.extraVesselTrip,vesselId:decision==='Approved'?vesselId:undefined});
  }catch(e){return Response.json({error:e instanceof Error?e.message:'Could not review seat request.'},{status:400});
  }
