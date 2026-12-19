@@ -16,7 +16,7 @@ function load(path,stubs={},cache=new Map()){
  new Function('require','module','exports',source)(id=>{
   const name=basename(id).replace(/\.ts$/,'');
   if(id.startsWith('.')&&Object.hasOwn(stubs,name))return stubs[name];
-  if(!id.startsWith('.'))return require(id);
+  if(!id.startsWith('.'))return Object.hasOwn(stubs,id)?stubs[id]:require(id);
   const base=resolve(dirname(file),id);
   return load(existsSync(base+'.ts')?base+'.ts':base,stubs,cache);
  },mod,mod.exports);
@@ -89,8 +89,9 @@ function setup({menu=MENU,staff={role:'admin',userId:'U1',displayName:'Admin',us
   return {status:r.status,cookie:(r.headers.get('set-cookie')||'').split(';')[0]};
  };
  const book=(cookie,extra={})=>portal.POST(req('/api/agent-portal/bookings','POST',{token:crypto.randomUUID(),menuItemId:'sandbank',date:TRIP,guestNames:['Anna Lee','Ben Lee'],guestCategories:['adult','adult'],email:'anna@example.com',agentReference:'IB-204',...extra},cookie));
+ const schedule=()=>load('app/api/excursion-schedules/route.ts',{...stubs,'web-push':{}},cache);
  const roomRoute=name=>load('app/api/tour-operator-portal/'+name+'/route.ts',stubs,cache);
- return {lib,portal,session,admin,pub,roomRoute,req,hotel,addTrip,createAgent,signIn,book,notices,emails,who,d1};
+ return {lib,portal,session,admin,pub,schedule,roomRoute,req,hotel,addTrip,createAgent,signIn,book,notices,emails,who,d1};
 }
 
 test('admin creates a partner; usernames are unique and passwords never leave the server',async()=>{
@@ -426,7 +427,7 @@ test('shared guest form is anonymous, agent-linked and idempotent',async()=>{
  const s=setup();const agent=await s.createAgent();s.addTrip(TRIP);
  const {cookie}=await s.signIn();
  const post=(body,session='')=>s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,session));
- const inviteBody={action:'create-invite',trips:[{id:'sandbank',date:TRIP}]};
+ const inviteBody={action:'create-invite',guestDiscountPercent:12.5,trips:[{id:'sandbank',date:TRIP}]};
  assert.equal((await post(inviteBody)).status,401);
  const created=await post(inviteBody,cookie),link=await created.json();
  assert.equal(created.status,201,JSON.stringify(link));
@@ -448,6 +449,8 @@ test('shared guest form is anonymous, agent-linked and idempotent',async()=>{
  assert.deepEqual(order.guestNames,['Anna Lee']);
  assert.equal(order.cents,2250);
  assert.equal(s.emails[0].guest,'Anna Lee');
+ assert.equal(s.emails[0].guestDiscountPercent,12.5);
+ assert.equal(s.emails[0].quotedCents,2188);
  const repeated=await (await post(body)).json();
  assert.deepEqual(repeated.results,result.results);
  assert.equal(s.hotel.state.orders.length,1);
@@ -590,4 +593,123 @@ test('private dated packages stay pending with one surcharge and preserve child 
  assert.equal(rows.reduce((sum,o)=>sum+o.privateBoatSurchargeCents,0),5000);
  assert.equal(rows.reduce((sum,o)=>sum+o.publicQuotedCents,0),60000);
  assert.equal(rows.reduce((sum,o)=>sum+o.quotedCents,0),54000);
+});
+
+test('guest discount is applied to public cents while the contracted amount stays separate',async()=>{
+ const s=setup();await s.createAgent({discountPercent:20});s.addTrip(TRIP);
+ const {cookie}=await s.signIn();
+ for(const [percent,expected] of [[0,5000],[10,4500],[12.35,4383],[100,0]]){
+  const body={token:crypto.randomUUID(),guestDiscountPercent:percent,guestPriceCents:1,quotedCents:2};
+  const r=await s.book(cookie,body),result=await r.json();
+  assert.equal(r.status,201,JSON.stringify(result));
+  assert.equal(result.booking.status,'Confirmed');
+  assert.equal(s.hotel.state.orders.at(-1).cents,4000);
+  const mail=s.emails.at(-1);
+  assert.equal(mail.email,'anna@example.com');
+  assert.equal(mail.guestDiscountPercent,percent);
+  assert.equal(mail.quotedCents,expected);
+  assert.equal(mail.status,'Confirmed');
+  assert.equal((await s.book(cookie,body)).status,200);
+ }
+ assert.equal(s.emails.length,4);
+});
+
+test('invalid guest discounts are rejected before saving bookings or generating links',async()=>{
+ const s=setup();await s.createAgent();const {cookie}=await s.signIn();
+ for(const guestDiscountPercent of [-1,100.01,1.005,true,'NaN',[],null]){
+  assert.equal((await s.book(cookie,{guestDiscountPercent})).status,400);
+  const body={action:'create-invite',guestDiscountPercent,trips:[{id:'sandbank',date:TRIP}]};
+  assert.equal((await s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,cookie))).status,400);
+ }
+ assert.equal(s.hotel.state.orders.length,0);
+ assert.equal(s.emails.length,0);
+});
+
+test('partner approval sends one guest price for the three-trip package after the last approval',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent({discountPercent:20,autoConfirm:false});
+ const {cookie}=await s.signIn();
+ const r=await s.book(cookie,{...packageBody,guestDiscountPercent:10,guestNames:['Test Guest'],guestCategories:['adult']});
+ const {booking}=await r.json();
+ assert.equal(booking.status,'Pending');
+ assert.equal(s.emails[0].status,'Pending');
+ assert.equal(s.emails[0].quotedCents,19800);
+ const ids=s.hotel.state.orders.map(o=>o.id);
+ Object.values(packageDates).forEach((day,i)=>s.addTrip(day,{id:'trip-'+i,name:packageNames[i]}));
+ const assign=i=>s.schedule().PATCH(s.req('/api/excursion-schedules','PATCH',{action:'assign-existing-trip',requestId:ids[i],scheduleId:'trip-'+i}));
+ for(const i of [2,0,1]){
+  const response=await assign(i);
+  assert.equal(response.status,200,JSON.stringify(await response.json()));
+  assert.equal(s.emails.length,i===1?2:1);
+ }
+ const mail=s.emails[1];
+ assert.equal(mail.reference,booking.id);
+ assert.equal(mail.email,'anna@example.com');
+ assert.equal(mail.status,'Confirmed');
+ assert.equal(mail.quotedCents,19800);
+ const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
+ assert.equal(mine.bookings[0].guestCents,19800);
+ assert.equal(mine.bookings[0].guestDiscountPercent,10);
+ assert.equal(mine.bookings[0].netCents,17600);
+ assert.equal(mail.guestDiscountPercent,10);
+ assert.deepEqual(mail.packageSegments.map(t=>t.date),Object.values(packageDates));
+ assert.equal(s.hotel.state.orders.reduce((n,o)=>n+o.cents,0),17600);
+ await assign(1);
+ assert.equal(s.emails.length,2);
+});
+
+test('guest price confirmation waits for a successful save and skips older and cancelled orders',async()=>{
+ const s=setup();await s.createAgent({autoConfirm:false});
+ const {cookie}=await s.signIn();
+ await s.book(cookie,{guestDiscountPercent:15});
+ const [order]=s.hotel.state.orders;
+ s.addTrip(TRIP);
+ const send=()=>s.schedule().PATCH(s.req('/api/excursion-schedules','PATCH',{action:'assign-existing-trip',requestId:order.id,scheduleId:'T1'}));
+ const saveRevision=s.hotel.revision;
+ s.hotel.revision=NaN; // fails optimistic concurrency in the fake database
+ assert.equal((await send()).status,409);
+ assert.equal(s.emails.length,1);
+ s.hotel.revision=saveRevision;
+ assert.equal((await send()).status,200);
+ assert.deepEqual(s.emails.map(m=>[m.status,m.quotedCents]),[['Pending',4250],['Confirmed',4250]]);
+ const {partnerConfirmation}=load('lib/partner-confirmation.ts',{'excursion-agents':{AGENT_SOURCE:'Agent portal'},'excursion-email':{}});
+ const approved=s.hotel.state.orders[0];
+ for(const override of [{partnerGuestConfirmation:undefined},{adminCreated:true},{status:'Cancelled'},{email:''},{approvalStatus:'Declined'},{publicQuotedCents:undefined},{source:'External guest website'}]){
+  assert.equal(partnerConfirmation([],{...approved,...override}),null);
+ }
+});
+
+test('HTML and text confirmation emails show the guest price and have a separate key from receipts',async t=>{
+ const requests=[];
+ t.mock.method(globalThis,'fetch',async(_url,options)=>{
+  requests.push({key:options.headers['Idempotency-Key'],...JSON.parse(options.body)});
+  return Response.json({id:'test'});
+ });
+ const {sendExternalExcursionBookedEmail}=load('lib/excursion-email.ts',{'cloudflare:workers':{env:{RESEND_API_KEY:'test'}}});
+ const mail={email:'guest@example.com',guest:'Guest',reference:'PKG-TEST',excursion:'Special Package',date:TRIP,quantity:1,quotedCents:19800,guestDiscountPercent:10};
+ for(const status of ['Pending','Confirmed','Confirmed'])assert.equal((await sendExternalExcursionBookedEmail({...mail,status})).sent,true);
+ assert.notEqual(requests[0].key,requests[1].key);
+ assert.equal(requests[1].key,requests[2].key);
+ assert.match(requests[1].subject,/Excursion confirmed/);
+ assert.deepEqual(requests[1].to,['guest@example.com']);
+ for(const body of [requests[1].html,requests[1].text]){
+  assert.match(body,/Guest price after 10% discount/);
+  assert.match(body,/\$198\.00/);
+  assert.doesNotMatch(body,/partner|commission|settlement|manage excursion|\$176/i);
+ }
+});
+
+test('partner approval rules control guest price confirmation when a new trip appears',async()=>{
+ for(const autoConfirm of [false,true]){
+  const s=setup();await s.createAgent({autoConfirm});
+  const {cookie}=await s.signIn();
+  const result=await (await s.book(cookie,{guestDiscountPercent:4})).json();
+  assert.equal(result.booking.status,'Pending');
+  s.addTrip(TRIP);
+  const refresh=()=>s.schedule().GET(s.req('/api/excursion-schedules?date='+TRIP,'GET'));
+  assert.equal((await refresh()).status,200);
+  assert.equal((await refresh()).status,200);
+  assert.equal(s.hotel.state.orders[0].approvalStatus,autoConfirm?'Approved':'Pending');
+  assert.deepEqual(s.emails.map(m=>m.status),autoConfirm?['Pending','Confirmed']:['Pending']);
+  assert.equal(s.emails.at(-1).quotedCents,4800);
+ }
 });

@@ -1,3 +1,4 @@
+import {guestPriceCents} from './guest-excursion-price';
 import {planDatedPackage,schedulesForDate} from './dated-package-schedules';
 import {isManualExcursionSchedule} from './manual-excursion-schedule';
 import {buildExcursionManifest} from './excursion-manifest';
@@ -27,7 +28,7 @@ export type ExcursionBookingChannel={
  guestManageLink:boolean;       // give the guest a self-service manage link
  defaultPickup?:string;
  netPrice?:(publicCents:number)=>number;
- guestMailPrice?:(publicCents:number)=>number; // guest-facing price, never the partner's wholesale rate
+ partnerGuestDiscount?:number; // guest-facing percentage applied to the full public quote
  extra?:Record<string,any>;     // channel fields stored on every order
  notifyTitle:string;
  notifyPrefix:string;
@@ -173,14 +174,18 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
   }
 
   const id='EXC-'+crypto.randomUUID().slice(0,8).toUpperCase(),createdAt=new Date().toISOString(),manageToken=channel.guestManageLink?createExcursionManageToken():'',manageUrl=manageToken?excursionManageUrl(manageToken):'';
+  const discount=channel.partnerGuestDiscount;
   const common={
    id,token,manageToken,guest:leadGuest,groupName,room:'',phone,email,hotel,externalRoom,pickupLocation:hotel,externalGuest:true,
    kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity:mix.total,adults:mix.adults,children:mix.children,infants:mix.infants,
    guestNames,guestCategories,excursionGuestRoster:makeGuestRoster(id,guestNames,guestCategories),footSizes,pricingUnit,buggyRequested,
    quotedCents,baseQuotedCents,unitPriceCents,privateBoatRequested,privateBoatSurchargeCents,notes,date,
-   publicQuotedCents,createdAt,createdBy:channel.createdBy,...channel.extra,source:channel.source
+   publicQuotedCents,createdAt,createdBy:channel.createdBy,...channel.extra,source:channel.source,
+   ...(discount===undefined?{}:{guestDiscountPercent:discount,partnerGuestConfirmation:channel.guestEmail,partnerApprovalRequired:!channel.autoConfirm})
   };
-  const sendMail=async(mail:ExcursionMail)=>channel.guestEmail&&email?sendExternalExcursionBookedEmail(channel.guestMailPrice?{...mail,quotedCents:channel.guestMailPrice(publicQuotedCents)}:mail):{sent:false,error:'Not sent'};
+  const sendMail=async(mail:ExcursionMail)=>channel.guestEmail&&email?sendExternalExcursionBookedEmail(
+   discount===undefined?mail:{...mail,guestDiscountPercent:discount,quotedCents:guestPriceCents(publicQuotedCents,discount)}
+  ):{sent:false,error:'Not sent'};
   const notifyNew=async(reference:string,status:string,time='')=>{
    try{await emitAdminNotification({
     id:'excursion:new:'+reference,type:'excursion',title:channel.notifyTitle,

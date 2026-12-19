@@ -1,3 +1,4 @@
+import {checkedGuestDiscount} from './guest-excursion-price';
 import {checkedPackageDates,packageSelection,type PackageDates} from './special-package-booking';
 import {digest,limit,sameOrigin} from './auth';
 import {readRecord,saveRecord} from './operation-records';
@@ -38,7 +39,7 @@ export async function createGuestInvite(r:Request,body:any){
  });
  if(new Set(trips.map(t=>t.id)).size!==trips.length)throw Error('Duplicate excursion.');
  const token=randomToken(),key=prefix+await digest(token);
- const invite:Invite={agentId:agent.id,trips,pickup:text(body.pickup,150)||agent.pickup,discount:Math.min(100,Math.max(0,Number(body.guestDiscountPercent)||0)),expires:Date.now()+7*86400000};
+ const invite:Invite={agentId:agent.id,trips,pickup:text(body.pickup,150)||agent.pickup,discount:checkedGuestDiscount(body.guestDiscountPercent),expires:Date.now()+7*86400000};
  if(!await saveRecord(key,invite,0,'agent:'+agent.id))throw Error('Could not create link. Try again.');
  return json({url:new URL('/?guestBooking='+token,r.url).href},201);
 }
@@ -72,8 +73,8 @@ export async function submitGuestInvite(r:Request,body:any){
   const trip=invite.trips[i],stableToken=await digest(token+':'+i);
   const result=await createExcursionBooking({...payload,token:stableToken,menuItemId:trip.id,date:trip.date,packageDates:trip.packageDates,scheduleId:trip.scheduleId},{
    source:AGENT_SOURCE,createdBy:agent.name+' (agent guest link)',savedBy:'agent:'+agent.id,autoConfirm:agent.autoConfirm,guestContactRequired:false,guestEmail:true,guestManageLink:false,
-   defaultPickup:invite.pickup,netPrice:cents=>netPriceCents(cents,agent.discountPercent),guestMailPrice:cents=>Math.round(cents*(100-invite.discount)/100),
-   extra:{agentId:agent.id,agentName:agent.name,agentPayer:'Agent',agentDiscountPercent:agent.discountPercent,guestDiscountPercent:invite.discount,guest:agent.name+' - '+names[0],leadGuestName:names[0]},
+   defaultPickup:invite.pickup,netPrice:cents=>netPriceCents(cents,agent.discountPercent),partnerGuestDiscount:invite.discount,
+   extra:{agentId:agent.id,agentName:agent.name,agentPayer:'Agent',agentDiscountPercent:agent.discountPercent,guest:agent.name+' - '+names[0],leadGuestName:names[0]},
    notifyTitle:'New agent guest-link excursion booking',notifyPrefix:agent.name+' · ',allow:async()=>true
   });
   if(!result.body.ok)throw Error(result.body.error||'Could not save excursion.');

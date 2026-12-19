@@ -1,3 +1,4 @@
+import {guestDiscountPercent} from '../../../../lib/guest-excursion-price';
 import {paymentRequests,paymentBalance,submitPartnerPayment} from '../../../../lib/partner-excursion-payments';
 import {editPartnerExcursion} from '../../../../lib/partner-excursion-edit';
 import {createGuestInvite,readGuestInvite,submitGuestInvite} from '../../../../lib/agent-guest-invite';
@@ -45,13 +46,14 @@ export async function POST(r:Request){
    return Response.json({ok:true,paymentRequests:paymentRequests(state,agent.id),bookings:agentBookingSummaries(state,agent.id)},{headers});
   }catch(e){return Response.json({error:(e as Error).message},{status:400,headers});}
  }
+ const discount=guestDiscountPercent(body.guestDiscountPercent);
+ if(discount===null)return Response.json({error:'Enter a guest discount from 0 to 100% with up to two decimal places.'},{status:400,headers});
  const result=await createExcursionBooking(body,{
   source:AGENT_SOURCE,createdBy:by(agent),savedBy:'agent:'+agent.id,
   autoConfirm:agent.autoConfirm,guestContactRequired:false,guestEmail:true,guestManageLink:false,
-  guestMailPrice:publicCents=>Math.round(publicCents*(100-Math.min(100,Math.max(0,Number(body.guestDiscountPercent)||0)))/100),
+  partnerGuestDiscount:discount,
   defaultPickup:agent.pickup,netPrice:cents=>netPriceCents(cents,agent.discountPercent),
-  extra:{agentId:agent.id,agentName:agent.name,agentReference:text(body.agentReference,60),agentPayer:'Agent',agentDiscountPercent:agent.discountPercent,
-   guestDiscountPercent:Math.min(100,Math.max(0,Number(body.guestDiscountPercent)||0))},
+  extra:{agentId:agent.id,agentName:agent.name,agentReference:text(body.agentReference,60),agentPayer:'Agent',agentDiscountPercent:agent.discountPercent},
   notifyTitle:'New agent excursion booking',notifyPrefix:agent.name+' · ',
   allow:()=>limit('agent-booking:'+agent.id,60,3600000),
  });
