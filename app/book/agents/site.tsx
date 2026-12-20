@@ -1,19 +1,20 @@
 'use client';
 
+import PartnerGuestFields from '../../partner-guest-fields';
+import {guestsForEdit,newGuest,partnerGuestFields,type PartnerGuest as Guest} from '../../../lib/partner-excursion-guests';
 import {GuestEmailWarning,PartnerGuestPrice} from '../../partner-guest-price';
 import {guestDiscountPercent as parseDiscount,guestPriceCents} from '../../../lib/guest-excursion-price';
 import PackageTripDates from '../../package-trip-dates';
 import {packageItinerary,packageSelection,type PackageDates} from '../../../lib/special-package-booking';
 import {matches} from '../../../lib/portal-filters';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowRight,CalendarDays,Car,CheckCircle2,ClipboardList,MapPin,MessageCircle,Plus,Ship,ShipWheel,Trash2,X} from 'lucide-react';
+import {ArrowRight,CalendarDays,Car,CheckCircle2,ClipboardList,MapPin,MessageCircle,Plus,Ship,ShipWheel,X} from 'lucide-react';
 import {Rides,Transfers,useTravel} from './travel';
 
 type Agent={id:string;name:string;contactName:string;pickup:string;discountPercent:number;autoConfirm:boolean};
 type Item={id:string;name:string;detail:string;cents:number;netCents:number;pricingUnit:'guest'|'couple';group:string;needsFootSizes:boolean};
-type Guest={name:string;age:'adult'|'child'|'infant';feet:string};
 type AvailableSchedule={id:string;name:string;date:string;time:string;endTime:string;remaining:number;items:{id:string;name:string;cents:number;pricingUnit:string;needsFootSizes:boolean}[]};
-type EditableTrip={id:string;name:string;date:string;guestNames:string[];guestCategories:string[];footSizes:(number|null)[];email:string;phone:string;pickup:string;room:string;notes:string;fixedCount:boolean};
+type EditableTrip={id:string;name:string;date:string;guestNames:string[];guestCategories:string[];guestAges?:(number|null)[];footSizes:(number|null)[];email:string;phone:string;pickup:string;room:string;notes:string;fixedCount:boolean};
 type Booking={
  editableTrips?:EditableTrip[];
  ref:string;excursion:string;date:string;time:string;endTime:string;status:'Confirmed'|'Pending'|'Cancelled'|'Declined';
@@ -24,7 +25,6 @@ type Booking={
 
 const money=(cents:number)=>'$'+(Math.max(0,cents)/100).toFixed(cents%100?2:0);
 const niceDate=(d:string)=>d?new Date(d+'T00:00:00Z').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}):'';
-const newGuest=():Guest=>({name:'',age:'adult',feet:''});
 // Same rule as the booking engine: under 3 free, 3–11 half price, couples priced per pair.
 function priceFor(unit:number,pricingUnit:string,guests:Guest[]){
  const adults=guests.filter(g=>g.age==='adult').length,children=guests.filter(g=>g.age==='child').length;
@@ -130,13 +130,13 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
  const groups=useMemo(()=>[...new Set(items.map(i=>i.group||'Excursions'))],[items]);
  const canPrivate=guests.length>=4;
  const extra=privateBoat&&canPrivate?surcharge:0;
+ const agesReady=guests.every(g=>g.age==='adult'||g.years!==null);
  const quotes=selected.map(i=>priceFor(i.cents,i.pricingUnit,guests)+extra);
  const publicTotal=quotes.reduce((sum,cents)=>sum+cents,0);
  const netTotal=quotes.reduce((sum,cents)=>sum+Math.round(cents*(100-agent.discountPercent)/100),0);
  const guestDiscountPercent=parseDiscount(guestDiscount);
  const guestPrice=quotes.reduce((sum,cents)=>sum+guestPriceCents(cents,guestDiscountPercent??0),0);
- const pricing={value:guestDiscount,change:setGuestDiscount,price:money(guestPrice),invalid:guestDiscountPercent===null,disabled:busy||sharing};
- const setGuest=(i:number,patch:Partial<Guest>)=>setGuests(list=>list.map((g,n)=>n===i?{...g,...patch}:g));
+ const pricing={value:guestDiscount,change:setGuestDiscount,price:agesReady?money(guestPrice):'—',invalid:guestDiscountPercent===null,disabled:busy||sharing};
 
  async function shareGuestForm(){
   if(sharing||busy||pricing.invalid)return;setSharing(true);setError('');setShareUrl('');
@@ -160,8 +160,8 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     // Each trip is independently scheduled and retains its own cancellation and payment record.
     // A stable token per selection prevents duplicate orders when the request is retried.
     const body={token:index===0?token.current:token.current.slice(0,25)+'-'+String(index).padStart(3,'0'),
-     menuItemId:chosen.id,...selection(chosen),guest:guests[0]?.name||'',guestNames:guests.map(g=>g.name),
-     guestCategories:guests.map(g=>g.age),footSizes:chosen.needsFootSizes?guests.map(g=>g.feet.trim()===''?null:Number(g.feet)):[],
+     menuItemId:chosen.id,...selection(chosen),guest:guests[0]?.name||'',
+     ...partnerGuestFields(guests,chosen.needsFootSizes),
      phone,email,hotel:pickup,externalRoom:room,guestDiscountPercent,notes,
      privateBoatRequested:privateBoat&&canPrivate,buggyRequested:buggy};
     const r=await fetch('/api/agent-portal/bookings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -224,31 +224,18 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
    </div>
    <div className="nh-step">
     <h3>Guests</h3>
-    <div className="nh-agent-guests">
-     {guests.map((g,i)=><div className={'nh-agent-guest'+(needsFootSizes?'':' no-feet')} key={i}>
-      <span>{i+1}</span>
-      <input required maxLength={100} aria-label={'Guest '+(i+1)+' full name'} placeholder={i===0?'Lead guest full name':'Full name'} value={g.name} onChange={e=>setGuest(i,{name:e.target.value})}/>
-      <select aria-label={'Guest '+(i+1)+' age'} value={g.age} onChange={e=>setGuest(i,{age:e.target.value as Guest['age']})}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select>
-      {needsFootSizes&&<input className="nh-agent-feet" type="number" min={15} max={50} inputMode="numeric" aria-label={'Guest '+(i+1)+' EU foot size'} placeholder="EU foot" value={g.feet} onChange={e=>setGuest(i,{feet:e.target.value})}/>}
-      <button type="button" aria-label={'Remove guest '+(i+1)} disabled={guests.length<=1} onClick={()=>setGuests(list=>list.filter((_,n)=>n!==i))}><Trash2/></button>
-     </div>)}
-    </div>
-    <label style={{display:'block',marginTop:14}}><span>Lead guest email (required)</span><input style={{display:'block',width:'100%',marginTop:8}} required type="email" maxLength={254} autoComplete="email" placeholder="guest@example.com" value={email} onChange={e=>setEmail(e.target.value)}/></label>
-    {guests.length<20&&<button type="button" className="nh-agent-add" onClick={()=>setGuests(list=>[...list,newGuest()])}><Plus/>Add guest</button>}
-    {needsFootSizes&&<p className="nh-hint">EU foot sizes let the crew prepare snorkeling fins before departure.</p>}
+    <PartnerGuestFields guests={guests} change={setGuests} phone={phone} setPhone={setPhone}
+     email={email} setEmail={setEmail} needsFootSizes={needsFootSizes} disabled={busy||sharing} showPriceHint/>
    </div>
    <div className="nh-step">
     <h3>Booking details</h3>
-    <div className="nh-fields">
-     <label><span>Guest room (optional)</span><input maxLength={50} value={room} onChange={e=>setRoom(e.target.value)}/></label>
-     <label><span>Guest WhatsApp (optional)</span><input maxLength={30} inputMode="tel" value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+44 7XXX XXXXXX"/></label>
-    </div>
+    <label><span>Guest room (optional)</span><input maxLength={50} value={room} onChange={e=>setRoom(e.target.value)}/></label>
     {canPrivate&&<label className="nh-agent-check"><input type="checkbox" checked={privateBoat} onChange={e=>setPrivateBoat(e.target.checked)}/><span>Private boat for this group<small>Adds {money(surcharge)} before your discount. Our team confirms the time.</small></span></label>}
     <label className="nh-agent-check"><input type="checkbox" checked={buggy} onChange={e=>setBuggy(e.target.checked)}/><span>Buggy pickup from the guest house<small>We collect the group from the pickup point.</small></span></label>
     <label><span>Notes (optional)</span><textarea rows={3} maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Swimming ability, special requests, anything the crew should know"/></label>
    </div>
    {error&&<p className="nh-error" role="alert">{error}</p>}
-   <p className="nh-fare-inline"><span>You pay Nirili</span><strong>{selected.length?money(netTotal):'—'}</strong></p>
+   <p className="nh-fare-inline"><span>You pay Nirili</span><strong>{selected.length&&agesReady?money(netTotal):'—'}</strong></p>
    <button className="nh-btn nh-btn-primary nh-transfer-submit" disabled={busy||sharing||!selected.length||pricing.invalid}>{busy?'Sending…':agent.autoConfirm?'Book excursions':'Send booking requests'} <ArrowRight/></button>
   </form>
   <aside className="nh-fare">
@@ -258,11 +245,11 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
     {itinerary.map(i=><div key={i.key}><dt>{i.name} date</dt><dd>{niceDate(i.date)||'Choose a day'}</dd></div>)}
     <div><dt>Guests</dt><dd>{guests.length}</dd></div>
     {selected.length>0&&<>
-     <div className={guestDiscountPercent&&guestPrice<publicTotal?'nh-agent-public':''}><dt>Public price</dt><dd>{money(publicTotal)}</dd></div>
+     <div className={agesReady&&guestDiscountPercent&&guestPrice<publicTotal?'nh-agent-public':''}><dt>Public price</dt><dd>{agesReady?money(publicTotal):'—'}</dd></div>
      <PartnerGuestPrice {...pricing} summary/>
     </>}
    </dl>
-   <div className="nh-fare-total"><span>You pay Nirili{agent.discountPercent?` (${agent.discountPercent}% partner rate)`:''}</span><strong>{selected.length?money(netTotal):'—'}</strong></div>
+   <div className="nh-fare-total"><span>You pay Nirili{agent.discountPercent?` (${agent.discountPercent}% partner rate)`:''}</span><strong>{selected.length&&agesReady?money(netTotal):'—'}</strong></div>
    <small>Children under 3 travel free; ages 3–11 pay half. Your guest pays you and you settle with Nirili Tours each month.</small>
   </aside>
  </div>;
@@ -271,7 +258,7 @@ function BookingForm({agent,items,today,surcharge,onBooked,onViewBookings,schedu
 function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Agent;bookings:Booking[];today:string;onChanged:(list:Booking[])=>void;payments:any[];onPayments:(list:any[])=>void}){
  const [view,setView]=useState<'upcoming'|'past'|'cancelled'>('upcoming'),[query,setQuery]=useState('');
  const [busy,setBusy]=useState(''),[error,setError]=useState(''),[cancelling,setCancelling]=useState<Booking|null>(null),[reason,setReason]=useState('');
- const [editing,setEditing]=useState<EditableTrip|null>(null);
+ const [editing,setEditing]=useState<(EditableTrip&{rows:Guest[]})|null>(null);
  const [payOpen,setPayOpen]=useState(false),[payAmount,setPayAmount]=useState(''),[payFile,setPayFile]=useState<File|null>(null),[payRef,setPayRef]=useState(''),[payId,setPayId]=useState(''),[payMethod,setPayMethod]=useState<'Cash'|'Bank transfer'>('Bank transfer');
  const month=today.slice(0,7);
  const thisMonth=bookings.filter(b=>b.date.startsWith(month)&&b.status!=='Cancelled'&&b.status!=='Declined');
@@ -301,7 +288,8 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
 
  async function saveEdit(e:React.FormEvent){
   e.preventDefault();if(!editing||busy)return;setBusy(editing.id);setError('');
-  try{const r=await fetch('/api/agent-portal/bookings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...editing,action:'edit',ref:editing.id})});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not update booking.');onChanged(d.bookings||[]);setEditing(null);}catch(e){setError((e as Error).message);}finally{setBusy('');}
+  const {rows,...trip}=editing;
+  try{const r=await fetch('/api/agent-portal/bookings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...trip,...partnerGuestFields(rows),action:'edit',ref:trip.id})});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not update booking.');onChanged(d.bookings||[]);setEditing(null);}catch(e){setError((e as Error).message);}finally{setBusy('');}
  }
  async function cancel(){
   if(!cancelling||busy)return;setBusy(cancelling.ref);setError('');
@@ -348,15 +336,17 @@ function Bookings({agent,bookings,today,onChanged,payments,onPayments}:{agent:Ag
    {b.cancelRequested&&<p className="nh-agent-note">You asked us to cancel this booking. Our team will confirm shortly.</p>}
    {b.status!=='Cancelled'&&b.status!=='Declined'&&<div className="nh-agent-actions">
     <a href={b.phone?waLink(b.phone,voucher(b,agent)):'https://wa.me/?text='+encodeURIComponent(voucher(b,agent))} target="_blank" rel="noopener noreferrer"><MessageCircle/>Send to guest</a>
-    {(b.editableTrips||[]).map(t=><button key={t.id} type="button" onClick={()=>{setEditing(t);setError('');}}>Edit booking{b.segments.length?' · '+t.name:''}</button>)}
+    {(b.editableTrips||[]).map(t=><button key={t.id} type="button" onClick={()=>{setEditing({...t,rows:guestsForEdit(t)});setError('');}}>Edit booking{b.segments.length?' · '+t.name:''}</button>)}
     {!b.cancelRequested&&b.date>=today&&<button type="button" className="is-danger" onClick={()=>{setCancelling(b);setReason('');setError('');}}><X/>{b.status==='Pending'?'Cancel':'Request cancellation'}</button>}
    </div>}
   </article>)}</div>:<div className="nh-agent-empty">{view==='upcoming'?'No upcoming bookings. Use New booking to send your first guests.':view==='past'?'No past trips yet.':'No cancelled bookings.'}</div>}
   {editing&&<div className="nh-agent-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-edit-title"><div style={{maxHeight:'90vh',overflowY:'auto'}}><h3 id="agent-edit-title">Edit booking</h3><p>{editing.name}</p><form onSubmit={saveEdit} className="nh-transfer-form">
   <label>Excursion date<input type="date" required min={today} value={editing.date} onChange={e=>setEditing({...editing,date:e.target.value})}/></label>
-  {editing.guestNames.map((name,i)=><div key={i} style={{display:'grid',gap:8}}><label>Guest {i+1} name<input required maxLength={100} value={name} onChange={e=>setEditing({...editing,guestNames:editing.guestNames.map((n,j)=>i===j?e.target.value:n)})}/></label><label>Age category<select disabled={editing.fixedCount} value={editing.guestCategories[i]||'adult'} onChange={e=>setEditing({...editing,guestCategories:editing.guestCategories.map((n,j)=>i===j?e.target.value:n)})}><option value="adult">Adult (12+)</option><option value="child">Child (3–11)</option><option value="infant">Under 3</option></select></label><label>EU foot size (optional)<input type="number" min={15} max={50} value={editing.footSizes[i]??''} onChange={e=>{const feet=Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null);feet[i]=e.target.value?Number(e.target.value):null;setEditing({...editing,footSizes:feet});}}/></label>{!editing.fixedCount&&editing.guestNames.length>1&&<button type="button" onClick={()=>setEditing({...editing,guestNames:editing.guestNames.filter((_,j)=>j!==i),guestCategories:editing.guestCategories.filter((_,j)=>j!==i),footSizes:Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null).filter((_,j)=>j!==i)})}>Remove guest</button>}</div>)}
-  {!editing.fixedCount&&editing.guestNames.length<20&&<button type="button" onClick={()=>setEditing({...editing,guestNames:[...editing.guestNames,''],guestCategories:[...editing.guestCategories,'adult'],footSizes:[...Array.from({length:editing.guestNames.length},(_,j)=>editing.footSizes[j]??null),null]})}>+ Add guest</button>}
-  <label>Guest email<input required type="email" value={editing.email} onChange={e=>setEditing({...editing,email:e.target.value})}/></label><label>WhatsApp<input type="tel" value={editing.phone} onChange={e=>setEditing({...editing,phone:e.target.value})}/></label><label>Pickup point<input required value={editing.pickup} onChange={e=>setEditing({...editing,pickup:e.target.value})}/></label><label>Room<input value={editing.room} onChange={e=>setEditing({...editing,room:e.target.value})}/></label><label>Notes<textarea value={editing.notes} onChange={e=>setEditing({...editing,notes:e.target.value})}/></label>
+  <PartnerGuestFields guests={editing.rows} change={rows=>setEditing({...editing,rows})}
+   phone={editing.phone} setPhone={phone=>setEditing({...editing,phone})}
+   email={editing.email} setEmail={email=>setEditing({...editing,email})}
+   fixedCount={editing.fixedCount} needsFootSizes disabled={!!busy}/>
+  <label>Pickup point<input required value={editing.pickup} onChange={e=>setEditing({...editing,pickup:e.target.value})}/></label><label>Room<input value={editing.room} onChange={e=>setEditing({...editing,room:e.target.value})}/></label><label>Notes<textarea value={editing.notes} onChange={e=>setEditing({...editing,notes:e.target.value})}/></label>
   <p className="nh-hint">Changing the date sends the excursion back to Nirili for manual scheduling. Passenger changes depend on available seats and may change your bill.</p>{error&&<p className="nh-error" role="alert">{error}</p>}<footer><button type="button" disabled={!!busy} onClick={()=>setEditing(null)}>Close</button><button type="submit" disabled={!!busy}>{busy?'Saving…':'Save changes'}</button></footer></form></div></div>}
   {cancelling&&<div className="nh-agent-dialog" role="dialog" aria-modal="true" aria-labelledby="agent-cancel-title">
    <div>

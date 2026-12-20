@@ -1,3 +1,4 @@
+import {checkedPartnerAges} from './partner-excursion-guests';
 import {checkedGuestDiscount} from './guest-excursion-price';
 import {checkedPackageDates,packageSelection,type PackageDates} from './special-package-booking';
 import {digest,limit,sameOrigin} from './auth';
@@ -60,7 +61,8 @@ export async function submitGuestInvite(r:Request,body:any){
  const feet=Array.isArray(body.footSizes)?body.footSizes:[];
  const email=text(body.email,254),phone=text(body.phone,30),room=text(body.externalRoom,50),notes=text(body.notes,1000);
  if(!names.length||names.length>20||names.some((n:string)=>!n)||categories.length!==names.length||categories.some((c:any)=>!['adult','child','infant'].includes(c))||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)|| (phone&&!/^\+[1-9]\d{7,14}$/.test(phone.replace(/[\s()-]/g,'')))||feet.some((f:any)=>f!==null&&f!==''&&(!Number.isInteger(Number(f))||Number(f)<15||Number(f)>50)))throw Error('Check guest names, ages, email, phone and optional foot sizes.');
- const payload={guest:names[0],guestNames:names,guestCategories:categories,footSizes:feet,phone,email,externalRoom:room,notes,hotel:invite.pickup,buggyRequested:body.buggyRequested===true};
+ const guestAges=checkedPartnerAges(body.guestAges,categories,phone);
+ const payload={guest:names[0],guestNames:names,guestCategories:categories,guestAges,footSizes:feet,phone,email,externalRoom:room,notes,hotel:invite.pickup,buggyRequested:body.buggyRequested===true};
  const submissionHash=await digest(JSON.stringify(payload));
  if(invite.submissionHash&&invite.submissionHash!==submissionHash)throw Error('A previous submission was partially saved. Retry with the same guest details or contact your agent.');
  if(!await limit('agent-invite-submit:'+key,10,3600000))return json({error:'Too many attempts. Try again later.'},429);

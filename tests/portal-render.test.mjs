@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {createElement as h} from 'react';
 import {renderToStaticMarkup as render} from 'react-dom/server';
+import * as guestFields from '../lib/partner-excursion-guests.ts';
 import * as packages from '../lib/special-package-booking.ts';
 import * as filters from '../lib/portal-filters.ts';
 
@@ -16,6 +17,7 @@ function components(name,lang='en'){
   assert.deepEqual(result.diagnostics.map(d=>d.messageText),[]);
   const mod={exports:{}};
   new Function('require','module','exports',result.outputText)(id=>{
+    if(id==='../lib/partner-excursion-guests')return guestFields;
     if(id==='../lib/special-package-booking')return packages;
     if(id==='./package-trip-dates.css')return {};
     if(id==='../lib/portal-filters')return filters;
@@ -76,4 +78,60 @@ test('partner discount inputs and live guest prices render in both locations in 
   }
   assert.match(render(h(GuestEmailWarning)),/role="alert"/);
  }
+});
+
+test('partner guest dropdowns produce one name per guest, a required age per child and a single lead contact',()=>{
+ const {newGuest,resizeGuests}=guestFields;
+ const guests=resizeGuests(resizeGuests([newGuest()],'adult',3),'child',2);
+ for(const lang of ['en','zh','it','es','bn','ru','de','fr']){
+  const {default:Fields}=components('partner-guest-fields',lang);
+  const props={guests,phone:'',email:'',change:()=>assert.fail(),setPhone:()=>assert.fail(),setEmail:()=>assert.fail(),showPriceHint:true};
+  const markup=render(h(Fields,props));
+  assert.equal((markup.match(/<select\b/g)||[]).length,4);
+  assert.equal((markup.match(/<select[^>]*required/g)||[]).length,2);
+  assert.equal((markup.match(/maxLength="100"/gi)||[]).length,5);
+  assert.equal((markup.match(/type="tel"/g)||[]).length,1);
+  assert.equal((markup.match(/type="email"/g)||[]).length,1);
+  assert.equal((markup.match(/<input[^>]*required/g)||[]).length,7);
+  assert.match(markup,/role="status"/);
+  assert.doesNotMatch(markup,/<button|Age category|<details/);
+  if(lang==='en'){
+   assert.match(markup,/Adults \(12\+\)/);
+   assert.match(markup,/Children \(0–11\)/);
+   assert.match(markup,/Under 1/);
+  }
+  const single=render(h(Fields,{...props,guests:[newGuest()],needsFootSizes:true}));
+  assert.equal((single.match(/<select\b/g)||[]).length,2);
+  assert.equal((single.match(/maxLength="100"/gi)||[]).length,1);
+  assert.match(single,/<details[^>]*><summary>/);
+  assert.doesNotMatch(single,/<details[^>]*\bopen|role="status"/);
+ }
+});
+
+test('adults and children resize independently and preserve infant ages, names and optional fins',()=>{
+ const {resizeGuests,newGuest,guestsForEdit,partnerGuestFields}=guestFields;
+ const lead={...newGuest(),name:'Lead',feet:'42'};
+ const infant={...newGuest('child'),name:'Baby',age:'infant',years:0};
+ const child={...newGuest('child'),name:'Young',years:11,feet:'32'};
+ const rows=[lead,infant,child];
+ const more=resizeGuests(rows,'adult',3);
+ assert.deepEqual(more,[lead,newGuest(),newGuest(),infant,child]);
+ assert.deepEqual(resizeGuests(more,'adult',1),rows);
+ assert.deepEqual(resizeGuests(more,'child',1),[lead,newGuest(),newGuest(),infant]);
+ assert.deepEqual(resizeGuests(rows,'child',0),[lead]);
+ assert.equal(resizeGuests(rows,'adult',18).length,20);
+ assert.equal(resizeGuests(rows,'adult',19),rows);
+ assert.equal(resizeGuests([lead],'adult',0).length,1);
+ const wire=partnerGuestFields(rows);
+ assert.deepEqual(wire.guestAges,[null,0,11]);
+ assert.deepEqual(wire.footSizes,[42,null,32]);
+ assert.deepEqual(guestsForEdit(wire),rows);
+ assert.deepEqual(partnerGuestFields(rows,false).footSizes,[]);
+ const {default:Fields}=components('partner-guest-fields');
+ const edit=render(h(Fields,{guests:rows,phone:'',email:'',fixedCount:true}));
+ assert.equal((edit.match(/<select[^>]*disabled/g)||[]).length,2);
+ const ages=edit.match(/<select[^>]*required.*?<\/select>/g);
+ assert.doesNotMatch(ages[0],/value="3"/);
+ assert.doesNotMatch(ages[1],/value="2"/);
+ assert.match(ages[1],/value="11"/);
 });

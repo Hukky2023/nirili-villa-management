@@ -713,3 +713,62 @@ test('partner approval rules control guest price confirmation when a new trip ap
   assert.equal(s.emails.at(-1).quotedCents,4800);
  }
 });
+
+test('partner child ages round-trip through a booking and edit with one lead phone and the correct guest discount',async()=>{
+ const s=setup();await s.createAgent();s.addTrip(TRIP);
+ const {cookie}=await s.signIn();
+ const body={guestNames:['Lead','Second','Baby','Toddler','Child','Older'],phone:'+960 777 0000',
+  guestCategories:['adult','adult','infant','infant','child','child'],guestAges:[null,null,0,2,3,11],guestDiscountPercent:20};
+ const r=await s.book(cookie,body),d=await r.json();
+ assert.equal(r.status,201,JSON.stringify(d));
+ const [order]=s.hotel.state.orders;
+ assert.equal(order.phone,'+9607770000');
+ assert.deepEqual(order.guestAges,body.guestAges);
+ assert.deepEqual([order.quantity,order.adults,order.children,order.infants],[6,2,2,2]);
+ assert.equal(order.publicQuotedCents,7500);
+ assert.equal(order.quotedCents,6750);
+ assert.equal(s.emails[0].quotedCents,6000);
+ const mine=await (await s.portal.GET(s.req('/api/agent-portal/bookings','GET',null,cookie))).json();
+ const trip=mine.bookings[0].editableTrips[0];
+ assert.deepEqual(trip.guestAges,body.guestAges);
+ const patch=extra=>s.portal.PATCH(s.req('/api/agent-portal/bookings','PATCH',{...trip,action:'edit',ref:trip.id,...extra},cookie));
+ assert.equal((await patch({guestAges:[null,null,0,3,3,11]})).status,400);
+ assert.equal((await patch({guestAges:[null,null,1,2,5,10]})).status,200);
+ assert.deepEqual(s.hotel.state.orders[0].guestAges,[null,null,1,2,5,10]);
+ assert.equal(s.hotel.state.orders[0].quotedCents,6750);
+});
+
+test('partner forms reject missing lead phone, missing or out-of-band child ages and conflicting price categories',async()=>{
+ const s=setup();await s.createAgent();const {cookie}=await s.signIn();
+ const body={phone:'+9607770000',guestCategories:['adult','child'],guestAges:[null,5]};
+ for(const guestAges of [null,[],[null],[null,null],[null,'5'],[null,3.5],[null,12],[null,-1],[null,0],[14,5]]){
+  assert.equal((await s.book(cookie,{...body,guestAges})).status,400);
+ }
+ assert.equal((await s.book(cookie,{...body,phone:''})).status,400);
+ assert.equal((await s.book(cookie,{...body,guestCategories:['adult','infant']})).status,400);
+ assert.equal(s.hotel.state.orders.length,0);
+ assert.equal(s.emails.length,0);
+});
+
+test('shared guest form saves each child age across three package trips without exposing it in the link',async()=>{
+ const s=setup({menu:packageMenu});await s.createAgent();const {cookie}=await s.signIn();
+ const post=(body,session='')=>s.portal.POST(s.req('/api/agent-portal/bookings','POST',body,session));
+ const link=await (await post({action:'create-invite',guestDiscountPercent:10,trips:[{id:'special-package',date:TRIP,packageDates}]},cookie)).json();
+ const invite=new URL(link.url).searchParams.get('guestBooking');
+ const data={action:'submit-invite',invite,phone:'+9607770000',email:'lead@example.com',guestNames:['Lead','Child','Baby'],guestCategories:['adult','child','infant'],guestAges:[null,4,0],footSizes:[41,25,null]};
+ assert.equal((await post({...data,phone:''})).status,400);
+ assert.equal((await post({...data,guestAges:[null,2,0]})).status,400);
+ const response=await post(data);
+ assert.equal(response.status,201,JSON.stringify(await response.json()));
+ assert.equal(s.hotel.state.orders.length,3);
+ for(const o of s.hotel.state.orders){
+  assert.deepEqual(o.guestAges,data.guestAges);
+  assert.deepEqual(o.footSizes,data.footSizes);
+  assert.equal(o.phone,data.phone);
+ }
+ assert.equal(s.emails[0].quotedCents,29700);
+ assert.equal((await post(data)).status,200);
+ assert.equal(s.emails.length,1);
+ const preview=await s.portal.GET(s.req('/api/agent-portal/bookings?invite='+invite,'GET'));
+ assert.doesNotMatch(await preview.text(),/guestAges|guestNames|7770000|lead@example/);
+});
