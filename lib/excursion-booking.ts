@@ -1,3 +1,4 @@
+import {checkedPartnerAges} from './partner-excursion-guests';
 import {guestPriceCents} from './guest-excursion-price';
 import {planDatedPackage,schedulesForDate} from './dated-package-schedules';
 import {isManualExcursionSchedule} from './manual-excursion-schedule';
@@ -146,6 +147,7 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
 
   const guestCategories=cleanGuestCategories(body.guestCategories,20),mix=guestMixFromCategories(guestCategories);
   const guestNames=cleanGuestNames(body.guestNames,mix.total,leadGuest);
+  const guestAges=channel.source==='Agent portal'?checkedPartnerAges(body.guestAges,guestCategories,phone):undefined;
   const menu=await loadExcursionMenu();
   const item=menu.find((entry:any)=>entry.id===menuItemId&&entry.kind==='excursion'&&entry.active!==false);
   if(!item||(['External guest website','Agent portal'].includes(channel.source)&&item.publishedToWebsite!==true))throw Error('This excursion is no longer published or available.');
@@ -178,7 +180,7 @@ export async function createExcursionBooking(body:any,channel:ExcursionBookingCh
   const common={
    id,token,manageToken,guest:leadGuest,groupName,room:'',phone,email,hotel,externalRoom,pickupLocation:hotel,externalGuest:true,
    kind:'excursion',menuItemId:item.id,name:item.name,scheduleName:item.scheduleName||item.name,quantity:mix.total,adults:mix.adults,children:mix.children,infants:mix.infants,
-   guestNames,guestCategories,excursionGuestRoster:makeGuestRoster(id,guestNames,guestCategories),footSizes,pricingUnit,buggyRequested,
+   guestNames,guestCategories,...(guestAges?{guestAges}:{}),excursionGuestRoster:makeGuestRoster(id,guestNames,guestCategories),footSizes,pricingUnit,buggyRequested,
    quotedCents,baseQuotedCents,unitPriceCents,privateBoatRequested,privateBoatSurchargeCents,notes,date,
    publicQuotedCents,createdAt,createdBy:channel.createdBy,...channel.extra,source:channel.source,
    ...(discount===undefined?{}:{guestDiscountPercent:discount,partnerGuestConfirmation:channel.guestEmail,partnerApprovalRequired:!channel.autoConfirm})

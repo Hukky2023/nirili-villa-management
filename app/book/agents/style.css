@@ -26,16 +26,35 @@
 .nh-agent-tabs b{min-width:22px;height:22px;padding:0 7px;border-radius:11px;background:var(--sun);color:#fff;font-size:12px;display:grid;place-items:center}
 .nh-agents .nh-transfer{padding-top:0;width:100%}
 
-/* Guest list builder */
-.nh-agent-guests{display:grid;gap:10px}
-.nh-agent-guest{display:grid;grid-template-columns:28px minmax(0,1fr) 170px 110px 40px;gap:10px;align-items:center}
-.nh-agent-guest.no-feet{grid-template-columns:28px minmax(0,1fr) 170px 40px}
-.nh-agent-guest>span{font-weight:700;color:var(--muted);text-align:center}
-.nh-agent-guest>button{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:#fff;display:grid;place-items:center;color:var(--muted)}
-.nh-agent-guest>button:disabled{opacity:.35;cursor:default}
-.nh-agent-guest>button svg{width:16px;height:16px}
-.nh-agent-add{justify-self:start;border:1px dashed var(--lagoon);background:transparent;color:var(--lagoon);border-radius:999px;padding:10px 18px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
-.nh-agent-add svg{width:16px;height:16px}
+/* Guest counts, names and lead contact for partner and shared bookings */
+.nh-partner-guests{
+ display:grid;grid-template-columns:minmax(0,1fr);gap:16px;
+ padding:0;margin:0;border:0;min-width:0;container-type:inline-size
+}
+.nh-partner-guests :is(label,input,select){box-sizing:border-box;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.nh-partner-guests :is(input,select){font-size:16px}
+.nh-partner-guests small{color:#476766;font-weight:400;font-size:13px;line-height:1.4}
+.nh-party-counts,.nh-party-child,.nh-party-contacts,.nh-party-fins>div{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.nh-party-counts{padding:14px;border-radius:14px;background:#e8f6f3;color:#113c3b;align-items:end}
+.nh-party-counts select{font-weight:600;cursor:pointer;color:#104e4b}
+.nh-party-person{display:grid;gap:12px;min-width:0}
+.nh-party-person+.nh-party-person{padding-top:14px;border-top:1px solid var(--line)}
+.nh-party-child{grid-template-columns:minmax(0,1fr) minmax(108px,30%);align-items:end}
+.nh-party-contacts{grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr))}
+.nh-party-contacts label{align-content:start}
+.nh-party-fins{border-top:1px solid var(--line);min-width:0}
+.nh-party-fins summary{padding:14px 0;color:var(--lagoon-deep);font-size:14px;font-weight:600;cursor:pointer}
+.nh-party-fins>div{grid-template-columns:repeat(auto-fit,minmax(min(124px,100%),1fr))}
+.nh-agent-dialog .nh-transfer-form{padding:0;border:none;gap:16px;min-width:0}
+.nh-agent-dialog>div{box-sizing:border-box;min-width:0}
+@container (max-width:480px){
+ .nh-party-contacts{grid-template-columns:minmax(0,1fr)}
+ .nh-party-counts{padding:12px;gap:10px}
+}
+@container (max-width:300px){
+ .nh-party-child{grid-template-columns:minmax(0,1fr)}
+ .nh-party-counts{padding:8px}
+}
 .nh-agent-check{display:flex!important;grid-template-columns:none;align-items:flex-start;gap:12px!important;font-weight:500}
 .nh-agent-check input{width:20px!important;min-height:0!important;height:20px;margin-top:2px;flex:none}
 .nh-agent-check span{display:grid!important;gap:2px!important;font-weight:600}
@@ -92,8 +111,6 @@
 
 @media(max-width:800px){
  .nh-agent-summary{grid-template-columns:1fr 1fr}
- .nh-agent-guest,.nh-agent-guest.no-feet{grid-template-columns:24px minmax(0,1fr) 40px}
- .nh-agent-guest select,.nh-agent-guest .nh-agent-feet{grid-column:2}
  .nh-agent-login{padding:28px 22px}
 }
 
