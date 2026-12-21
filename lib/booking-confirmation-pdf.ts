@@ -22,23 +22,30 @@ export function createBookingConfirmationPdf(booking:any):File{
  const textLine=(value:string,x:number,y:number,size=22,bold=false,color=text,maxWidth?:number)=>{
   ctx.font=`${bold?'bold ':''}${size}px sans-serif`;ctx.fillStyle=color;ctx.fillText(value,x,y,maxWidth);
  };
- const wrap=(value:string,x:number,y:number,maxWidth:number,size=21,bold=false,color=text,lineHeight=size+10)=>{
-  ctx.font=`${bold?'bold ':''}${size}px sans-serif`;ctx.fillStyle=color;
-  const words=String(value||'').split(/\s+/);let row='',yy=y;
+ const rowsFor=(value:string,maxWidth:number,size:number,bold:boolean)=>{
+  const rows:string[]=[];
+  ctx.font=`${bold?'bold ':''}${size}px sans-serif`;
+  const words=String(value||'').split(/\s+/);let row='';
   for(const word of words){
    const next=row?row+' '+word:word;
-   if(ctx.measureText(next).width>maxWidth&&row){ctx.fillText(row,x,yy);yy+=lineHeight;row=word;}else row=next;
+   if(ctx.measureText(next).width>maxWidth&&row){rows.push(row);row=word;}else row=next;
   }
-  if(row)ctx.fillText(row,x,yy);
-  return yy+lineHeight;
+  if(row)rows.push(row);
+  return rows;
+ };
+ const wrap=(value:string,x:number,y:number,maxWidth:number,size=21,bold=false,color=text,lineHeight=size+10)=>{
+  const rows=rowsFor(value,maxWidth,size,bold);
+  ctx.fillStyle=color;
+  rows.forEach((row,i)=>ctx.fillText(row,x,y+i*lineHeight,maxWidth));
+  return y+rows.length*lineHeight;
  };
  const field=(label:string,value:any,x:number,y:number,labelW=145,width=460)=>{
-  textLine(label,x,y,20,false,muted,labelW);
+  textLine(label,x,y,20,false,muted,labelW-12);
   return wrap(clean(value)||'—',x+labelW,y,width-labelW,20,true,text,28);
  };
  const cardHeader=(x:number,y:number,width:number,title:string,fill:string)=>{
   roundRect(x,y,width,58,13,fill);
-  textLine(title,x+24,y+38,22,true,dark);
+  textLine(title,x+24,y+38,22,true,fill===teal?'white':dark);
  };
  const footerWaves=()=>{
   ctx.fillStyle='#cceff3';ctx.beginPath();ctx.moveTo(0,h-60);ctx.quadraticCurveTo(260,h-115,520,h-68);ctx.quadraticCurveTo(800,h-25,1240,h-78);ctx.lineTo(1240,h);ctx.lineTo(0,h);ctx.closePath();ctx.fill();
@@ -51,19 +58,15 @@ export function createBookingConfirmationPdf(booking:any):File{
  // Header / brand
  textLine('NIRILI VILLA',margin,80,40,true,dark);
  textLine('Dhiffushi Island · Kaafu Atoll · Maldives',margin,116,20,false,muted);
- textLine('BOOKING CONFIRMATION',w-margin-410,80,31,true,dark,410);
- textLine('Your island stay is confirmed',w-margin-410,115,18,false,teal,410);
-
- // Decorative tropical corner
- ctx.strokeStyle='#b9d9d7';ctx.lineWidth=4;
- for(let i=0;i<6;i++){ctx.beginPath();ctx.moveTo(w-15,20+i*7);ctx.quadraticCurveTo(w-95,45+i*15,w-150,5+i*12);ctx.stroke();}
+ ctx.textAlign='right';
+ textLine('Your island stay is confirmed',w-margin,80,21,true,teal,410);
+ ctx.textAlign='left';
 
  // Large title
  textLine('BOOKING CONFIRMATION',margin,195,42,true,dark);
  textLine('THANK YOU FOR CHOOSING NIRILI VILLA',margin,230,18,false,teal);
 
  // Guest summary ribbon
- roundRect(margin,260,w-margin*2,118,18,sand);
  const colW=(w-margin*2)/4;
  const summary=[
   ['Guest name',clean(booking.guest)||'Guest'],
@@ -71,15 +74,17 @@ export function createBookingConfirmationPdf(booking:any):File{
   ['Status',clean(booking.stayStatus||booking.status)||'Confirmed'],
   ['Package',clean(booking.packageName)||'Stay']
  ];
+ const summaryHeight=126+28*Math.max(0,...summary.map(([,value])=>rowsFor(value,colW-42,24,true).length-2));
+ roundRect(margin,260,w-margin*2,summaryHeight,18,sand);
  summary.forEach((item,i)=>{
   const x=margin+i*colW+22;
-  if(i){ctx.strokeStyle='#d4cdc2';ctx.beginPath();ctx.moveTo(margin+i*colW,280);ctx.lineTo(margin+i*colW,356);ctx.stroke();}
+  if(i){ctx.strokeStyle='#d4cdc2';ctx.beginPath();ctx.moveTo(margin+i*colW,280);ctx.lineTo(margin+i*colW,summaryHeight+240);ctx.stroke();}
   textLine(item[0],x,305,17,false,muted,colW-35);
-  wrap(item[1],x,340,colW-35,24,true,dark,28);
+  wrap(item[1],x,338,colW-42,24,true,dark,28);
  });
 
  const leftX=margin,rightX=635,leftW=520,rightW=w-margin-rightX;
- let y=410;
+ const y=290+summaryHeight;
 
  // Stay details
  roundRect(leftX,y,leftW,405,16,'#ffffff','#cbe3e8');cardHeader(leftX,y,leftW,'STAY DETAILS',teal);
@@ -92,7 +97,9 @@ export function createBookingConfirmationPdf(booking:any):File{
  field('Meal plan',booking.meal||'Not added',leftX+24,ly+7,150,leftW-48);
 
  // Included services
- const serviceH=excursions.length?405:325;
+ const tripLines:string[]=excursions.flatMap((item:any,index:number)=>
+  rowsFor((index+1)+'. '+(typeof item==='string'?item:clean(item.name)||clean(item.id)),rightW-210,19,true));
+ const serviceH=excursions.length?Math.max(405,238+tripLines.length*27):325;
  roundRect(rightX,y,rightW,serviceH,16,'#ffffff','#cbe3e8');cardHeader(rightX,y,rightW,'INCLUDED SERVICES',aqua);
  let ry=y+92;
  ry=field('Accommodation','Included',rightX+24,ry,155,rightW-48);
@@ -100,16 +107,15 @@ export function createBookingConfirmationPdf(booking:any):File{
  ry=field('Airport transfer',booking.transfer&&booking.transfer!=='none'?(booking.transfer==='return'?'Return airport transfer':'Arrival airport transfer'):'Not included',rightX+24,ry+7,155,rightW-48);
  textLine('Excursions',rightX+24,ry+9,20,false,muted);
  if(excursions.length){
-  let ey=ry+9;
-  excursions.forEach((item:any,index:number)=>{ey=wrap((index+1)+'. '+(typeof item==='string'?item:clean(item.name)||clean(item.id)),rightX+179,ey,rightW-210,19,true,text,27);});
+  tripLines.forEach((line,i)=>textLine(line,rightX+179,ry+9+i*27,19,true,text,rightW-210));
  }else textLine('Not included',rightX+179,ry+9,20,true,text);
 
  // Guest details
- const gy=y+430,guestCardH=205+Math.max(0,guests.length-1)*62;
+ const gy=y+Math.max(405,serviceH)+25,guestCardH=205+Math.max(0,guests.length-1)*62;
  roundRect(leftX,gy,leftW,guestCardH,16,'#ffffff','#e5d9c6');cardHeader(leftX,gy,leftW,'GUEST DETAILS',sand);
  let gyy=gy+90;
  guests.forEach((g:any,index:number)=>{
-  textLine((g.kind==='child'?'Child ':'Guest ')+(index+1)+(g.kind==='child'&&Number.isInteger(Number(g.age))?' · Age '+Number(g.age):''),leftX+24,gyy,18,false,muted,160);
+  textLine((g.kind==='child'?'Child ':'Guest ')+(index+1)+(g.kind==='child'&&Number.isInteger(Number(g.age))?' · Age '+Number(g.age):''),leftX+24,gyy,18,false,muted,100);
   gyy=wrap(g.name,leftX+134,gyy,leftW-158,19,true,text,26);
   if(g.passport){textLine('Passport',leftX+24,gyy,17,false,muted,110);gyy=wrap(g.passport,leftX+134,gyy,leftW-158,18,true,text,25);}
   gyy+=8;
@@ -146,8 +152,8 @@ export function createBookingConfirmationPdf(booking:any):File{
  textLine('This confirmation does not show prices, discounts, payments or balances.',margin+22,noteY+50,17,false,muted);
 
  // Footer
- textLine('Nirili Villa · Dhiffushi Island, Maldives',margin,h-85,18,false,muted);
- ctx.textAlign='right';textLine('A SMALL ISLAND · A BIG WELCOME',w-margin,h-85,16,true,dark);ctx.textAlign='left';
+ textLine('Nirili Villa · Dhiffushi Island, Maldives',margin,h-120,18,false,muted);
+ ctx.textAlign='right';textLine('A SMALL ISLAND · A BIG WELCOME',w-margin,h-120,16,true,dark);ctx.textAlign='left';
  footerWaves();
 
  const raw=atob(canvas.toDataURL('image/jpeg',.95).split(',')[1]);images.push(Uint8Array.from(raw,ch=>ch.charCodeAt(0)));

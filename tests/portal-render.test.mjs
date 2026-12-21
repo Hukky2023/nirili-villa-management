@@ -19,7 +19,8 @@ function components(name,lang='en'){
   new Function('require','module','exports',result.outputText)(id=>{
     if(id==='../lib/partner-excursion-guests')return guestFields;
     if(id==='../lib/special-package-booking')return packages;
-    if(id==='./package-trip-dates.css')return {};
+    if(id==='./package-trip-dates.css'||id==='./stay-voucher-actions.css')return {};
+    if(id==='../lib/share-guest-voucher')return {shareGuestVoucher:()=>assert.fail()};
     if(id==='../lib/portal-filters')return filters;
     if(id==='./ui-language')return {useLanguage:()=>lang};
     return require(id);
@@ -134,4 +135,16 @@ test('adults and children resize independently and preserve infant ages, names a
  assert.doesNotMatch(ages[0],/value="3"/);
  assert.doesNotMatch(ages[1],/value="2"/);
  assert.match(ages[1],/value="11"/);
+});
+
+test('room booking sheet exposes PDF sharing and saving next to printing, with no voucher link',()=>{
+ const {default:Actions}=components('stay-voucher-actions');
+ const markup=render(h(Actions,{booking:{id:'NV-TEST',guest:'Guest'}}));
+ assert.match(markup,/Share Booking Voucher/);
+ assert.match(markup,/WhatsApp or an email app/);
+ assert.match(markup,/Save PDF/);
+ assert.doesNotMatch(markup,/<a\b|href=|voucher link/i);
+ const sheet=readFileSync('app/management.tsx','utf8');
+ assert.match(sheet,/<VoucherButton bookingId=\{selected.id\}\/>\{shareVoucher&&<StayVoucherActions/);
+ assert.match(sheet,/const shareVoucher=\(isAdmin\|\|canManageStays\)&&listState==="ready"/);
 });
