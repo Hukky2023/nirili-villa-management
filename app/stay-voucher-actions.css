@@ -1,0 +1,11 @@
+.nv-voucher-actions{display:grid;gap:6px;min-width:0}
+.sheet-actions .nv-voucher-actions button{
+ display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;cursor:pointer
+}
+.sheet-actions .nv-voucher-actions>button{color:#075f57;background:#e8f8f4;border-color:#a6ded4}
+.nv-voucher-actions>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.nv-voucher-actions small{flex:1 1 148px;color:#435f6b;line-height:1.4;font-size:13px;overflow-wrap:anywhere}
+.sheet-actions .nv-voucher-actions>div button{flex:1 0 auto;font-size:13px;padding:8px 10px}
+.nv-voucher-actions svg{width:18px;height:18px;flex-shrink:0}
+.nv-voucher-actions button:focus-visible{outline:3px solid #1797aa;outline-offset:2px}
+.nv-voucher-actions button:disabled{opacity:.6;cursor:wait}

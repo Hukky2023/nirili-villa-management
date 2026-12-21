@@ -772,3 +772,86 @@ test('shared guest form saves each child age across three package trips without 
  const preview=await s.portal.GET(s.req('/api/agent-portal/bookings?invite='+invite,'GET'));
  assert.doesNotMatch(await preview.text(),/guestAges|guestNames|7770000|lead@example/);
 });
+
+const voucherFixture=()=>{
+ const stay={id:'NV-TEST',guest:'Test Guest',room:'201',status:'Confirmed',checkIn:'2027-03-01',checkOut:'2027-03-05',
+  meal:'Half Board',pax:2,adults:2,base:80000,source:'Tour operator · PRIVATE',email:'private@example.com',
+  manageToken:'PRIVATE',notes:'PRIVATE',guests:[{name:'Test Guest',passport:'PRIVATE'},{name:'Guest Two',passportNumber:'PRIVATE'}],
+  packageName:'Island stay',packageExcursions:[{name:'Turtle Snorkeling',price:12345},{name:'Fishing with Dinner'}]};
+ const state={stays:[stay],rooms:[{number:'201',type:'Double Room'}],requests:[
+  {status:'Confirmed',stayId:'NV-OTHER',guest:'Test Guest',packageTransferOption:'none'},
+  {status:'Confirmed',stayId:stay.id,packageTransferOption:'return',notes:'PRIVATE',estimate:12345}
+ ]};
+ return {stay,state};
+};
+
+test('management voucher uses the selected stay and accepted operator services without room, passport or billing fields',()=>{
+ const {voucherForStays}=load('lib/stay-voucher.ts');
+ const {stay,state}=voucherFixture();
+ const before=structuredClone(state);
+ const project=voucherForStays(state),b=project(stay);
+ assert.equal(b.id,stay.id);
+ assert.equal(b.roomType,'Double Room');
+ assert.equal(b.transfer,'return');
+ assert.deepEqual(b.excursions,['Turtle Snorkeling','Fishing with Dinner']);
+ assert.deepEqual(b.guests.map(g=>g.name),['Test Guest','Guest Two']);
+ assert.doesNotMatch(JSON.stringify(b),/PRIVATE|201|80000|12345|passport|token|@|notes|folio|"room"/i);
+ for(const status of ['Pending','Checked Out','Declined','Cancelled'])assert.equal(project({...stay,status}),null);
+ assert.equal(project({...stay,status:'In House'}).id,stay.id);
+ const direct=project({...stay,id:'NV-DIRECT',guest:'New Guest',packageName:'',packageExcursions:undefined});
+ assert.deepEqual(direct.guests,[]);
+ assert.equal(direct.transfer,'none');
+ assert.deepEqual(direct.excursions,[]);
+ assert.deepEqual(state,before);
+});
+
+test('the PDF share payload is one operator-format attachment with no booking URL',async t=>{
+ const {voucherForStays}=load('lib/stay-voucher.ts');
+ const {stay,state}=voucherFixture();
+ const booking=voucherForStays(state)(stay);
+ const drawn=[],calls=[];
+ const context=new Proxy({
+  measureText:text=>({width:text.length*8}),
+  fillText:text=>drawn.push(text)
+ },{get:(obj,key)=>obj[key]??(()=>{})});
+ const canvas={getContext:()=>context,toDataURL:()=>'data:image/jpeg;base64,/9j/2Q=='};
+ const device={canShare:p=>p.files.length===1,share:async p=>calls.push(p)};
+ for(const [key,value] of Object.entries({navigator:device,document:{createElement:tag=>{assert.equal(tag,'canvas');return canvas;}}})){
+  const prior=Object.getOwnPropertyDescriptor(globalThis,key);
+  Object.defineProperty(globalThis,key,{value,configurable:true});
+  t.after(()=>{if(prior)Object.defineProperty(globalThis,key,prior);else delete globalThis[key];});
+ }
+ const {shareGuestVoucher}=load('lib/share-guest-voucher.ts');
+ assert.equal(await shareGuestVoucher(booking),'shared');
+ assert.equal(calls.length,1);
+ assert.deepEqual(Object.keys(calls[0]).sort(),['files','title']);
+ assert.equal(calls[0].files.length,1);
+ const file=calls[0].files[0];
+ assert.equal(file.name,'Booking Confirmation.pdf');
+ assert.equal(file.type,'application/pdf');
+ assert.equal(await file.slice(0,5).text(),'%PDF-');
+ const rendered=drawn.join(' ');
+ for(const value of ['NV-TEST','Test Guest','Guest Two','Half Board','Return airport transfer','Turtle Snorkeling','Fishing with Dinner'])assert.ok(rendered.includes(value),value);
+ assert.doesNotMatch(rendered,/PRIVATE|Room 201|80000|12345|passport|@|https?:/i);
+});
+
+test('PDF sharing respects cancellation, manual save and unavailable share targets',async t=>{
+ const original=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ const device={};
+ Object.defineProperty(globalThis,'navigator',{value:device,configurable:true});
+ t.after(()=>{if(original)Object.defineProperty(globalThis,'navigator',original);else delete globalThis.navigator;});
+ const saved=[],file=new File(['%PDF-test'],'Booking Confirmation.pdf',{type:'application/pdf'});
+ const {shareGuestVoucher}=load('lib/share-guest-voucher.ts',{
+  'booking-confirmation-pdf':{createBookingConfirmationPdf:()=>file},
+  'bill-pdf':{downloadBill:f=>saved.push(f)}
+ });
+ assert.equal(await shareGuestVoucher({}),'download');
+ device.canShare=()=>true;
+ device.share=async()=>{throw new DOMException('Dismissed','AbortError');};
+ assert.equal(await shareGuestVoucher({}),'cancelled');
+ assert.equal(saved.length,1);
+ assert.equal(await shareGuestVoucher({},true),'download');
+ device.share=async()=>{throw new DOMException('Unavailable','NotAllowedError');};
+ assert.equal(await shareGuestVoucher({}),'download');
+ assert.deepEqual(saved,[file,file,file]);
+});
