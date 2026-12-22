@@ -1,5 +1,6 @@
-import {scheduleCanServeRequest} from '../lib/excursion-operations';
 'use client';
+import {scheduleCanServeRequest} from '../lib/excursion-operations';
+import {createExcursionDayReader,type ExcursionDay} from '../lib/excursion-day-reader';
 import './excursion-scheduler.css';
 import './excursion-timetable-v2.css';
 import ExcursionWeather from './excursion-weather';
@@ -17,7 +18,7 @@ import ExcursionCrewForm from './excursion-crew-form';
 import ExcursionCrewManage from './excursion-crew-manage';
 import CrewLocationAdmin from './crew-location-admin';
 import {combinedExcursionQuote} from '../lib/combined-excursion';
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import ExcursionGuidePicker from './excursion-guide-picker';
 import {assignedGuideCount,requiredExcursionGuides} from '../lib/excursion-guides';
 import {isPrivateResortVisit,isRomanticBeachDinner} from '../lib/excursion-services';
@@ -56,6 +57,15 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
  const canAddCrew=data?.canSchedule===true&&Number.isInteger(data?.revision)&&typeof mutate==='function';
  const [date,setDate]=useState(maldivesToday());
  const [autoAdvanceDate,setAutoAdvanceDate]=useState(true);
+ const [dateReady,setDateReady]=useState(false);
+ const reader=useMemo(createExcursionDayReader,[]);
+ const visibleDate=useRef('');
+ const [snapshot,setSnapshot]=useState<ExcursionDay|null>(null);
+ const [failure,setFailure]=useState<{date:string;message:string}|null>(null);
+ const current=snapshot?.date===date?snapshot:null;
+ const loadError=failure?.date===date?failure.message:'';
+ const loading=!current&&!loadError;
+ const schedules=current?.schedules||[],sharedBoatGroups=current?.sharedBoatGroups||{},unscheduledRequests=current?.unscheduledRequests||[];
  useEffect(()=>{
   try{
    const stored=window.sessionStorage.getItem(scheduleDateStorageKey);
@@ -64,8 +74,9 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
     setDate(stored);
    }
   }catch{}
+  setDateReady(true);
  },[]);
- const [schedules,setSchedules]=useState<any[]>([]),[sharedBoatGroups,setSharedBoatGroups]=useState<Record<string,any>>({}),[unscheduledRequests,setUnscheduledRequests]=useState<any[]>([]),[crewTripRequests,setCrewTripRequests]=useState<any[]>([]),[loading,setLoading]=useState(false),[message,setMessage]=useState(''),[editor,setEditor]=useState<any>(null),[assignment,setAssignment]=useState<any>(null),[accessoriesFor,setAccessoriesFor]=useState(''),[requestScheduler,setRequestScheduler]=useState<any>(null),[cancelSchedule,setCancelSchedule]=useState<any>(null),[menuEditor,setMenuEditor]=useState<any>(null),[saving,setSaving]=useState(false),[galleryBusy,setGalleryBusy]=useState(false),[requestBusy,setRequestBusy]=useState(''),[crewRequestBusy,setCrewRequestBusy]=useState(''),[crewReplacements,setCrewReplacements]=useState<Record<string,string>>({}),[requestVessels,setRequestVessels]=useState<Record<string,string>>({});
+ const [crewTripRequests,setCrewTripRequests]=useState<any[]>([]),[message,setMessage]=useState(''),[editor,setEditor]=useState<any>(null),[assignment,setAssignment]=useState<any>(null),[accessoriesFor,setAccessoriesFor]=useState(''),[requestScheduler,setRequestScheduler]=useState<any>(null),[cancelSchedule,setCancelSchedule]=useState<any>(null),[menuEditor,setMenuEditor]=useState<any>(null),[saving,setSaving]=useState(false),[galleryBusy,setGalleryBusy]=useState(false),[requestBusy,setRequestBusy]=useState(''),[crewRequestBusy,setCrewRequestBusy]=useState(''),[crewReplacements,setCrewReplacements]=useState<Record<string,string>>({}),[requestVessels,setRequestVessels]=useState<Record<string,string>>({});
  const [assignExisting,setAssignExisting]=useState<any>(null),[assignTripId,setAssignTripId]=useState('');
  const [menu,setMenu]=useState<any[]>((data?.catalog||[]).filter((item:any)=>item.kind==='excursion'));
  const resources=data?.resources||{vessels:[],crew:[],gopros:[],drones:[]};
@@ -112,8 +123,31 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
    return {...member,busyUntil};
   });
  }
- async function loadCrewTripRequests(silent=false){try{const r=await fetch('/api/crew-trip-requests',{cache:'no-store'}),d:any=await r.json();if(!r.ok)throw Error(d.error||'Could not load crew requests');setCrewTripRequests((d.requests||[]).filter((request:any)=>request.status==='Pending'));}catch(e){if(!silent)setMessage((e as Error).message);}}
- async function load(selected=date,silent=false){if(!silent){setLoading(true);setMessage('');}try{const [scheduleResponse]=await Promise.all([fetch('/api/excursion-schedules?date='+encodeURIComponent(selected),{cache:'no-store'}),loadCrewTripRequests(true)]),d=await scheduleResponse.json();if(!scheduleResponse.ok)throw Error(d.error||'Could not load schedule');setSchedules(d.schedules||[]);setSharedBoatGroups(d.sharedBoatGroups||{});setUnscheduledRequests(d.unscheduledRequests||[]);}catch(e){if(!silent)setMessage((e as Error).message);}finally{if(!silent)setLoading(false);}}
+ const crewRequest=useRef<AbortController|null>(null);
+ async function loadCrewTripRequests(silent=false){
+  crewRequest.current?.abort();
+  const controller=new AbortController();
+  crewRequest.current=controller;
+  try{
+   const r=await fetch('/api/crew-trip-requests?pending=1',{cache:'no-store',signal:controller.signal}),d:any=await r.json();
+   if(!r.ok)throw Error(d.error||'Could not load crew requests');
+   if(!controller.signal.aborted)setCrewTripRequests((d.requests||[]).filter((request:any)=>request.status==='Pending'));
+  }catch(e){if(!silent&&!controller.signal.aborted)setMessage((e as Error).message);}
+  finally{if(crewRequest.current===controller)crewRequest.current=null;}
+ }
+ async function load(selected=date,silent=false){
+  if(visibleDate.current!==selected)return;
+  if(!silent){setSnapshot(null);setFailure(null);setMessage('');}
+  try{
+   const day=await reader.read(selected);
+   if(!day||visibleDate.current!==selected)return;
+   setSnapshot(day);setFailure(null);
+  }catch(e){
+   if(visibleDate.current!==selected)return;
+   setSnapshot(null);
+   setFailure({date:selected,message:(e as Error).message||'Please try again.'});
+  }
+ }
  const [canRemoveMenu,setCanRemoveMenu]=useState(false);
  async function removeMenuItem(item:any){if(saving||!window.confirm('Remove '+item.name+' from the website and new bookings? Existing trips and bills will be kept.'))return;setSaving(true);setMessage('');try{const response=await fetch('/api/excursion-menu',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...item,active:false})}),result:any=await response.json();if(!response.ok)throw Error(result.error||'Could not remove excursion.');setMessage('Excursion removed. Existing bookings and bills are retained.');await loadMenu(true);window.dispatchEvent(new Event('services-updated'));}catch(error){setMessage((error as Error).message);}finally{setSaving(false);}}
  async function loadMenu(silent=false){if(!silent)setMessage('');try{const r=await fetch('/api/excursion-menu',{cache:'no-store'}),d:any=await r.json();if(!r.ok)throw Error(d.error||'Could not load excursion menu');setMenu(d.items||[]);setCanRemoveMenu(d.canDelete===true);}catch(e){if(!silent)setMessage((e as Error).message);}}
@@ -121,12 +155,27 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
   const catalogExcursions=(data?.catalog||[]).filter((item:any)=>item?.kind==='excursion'&&item?.active!==false);
   if(catalogExcursions.length)setMenu(catalogExcursions);
  },[data?.catalog]);
+ // A slow crew list or menu must never block a day's timetable.
  useEffect(()=>{
-  if(tab==='Schedule'){void load(date);void loadMenu(true);}
-  if(tab==='Crew members')void loadCrewTripRequests(true);
-  if(tab==='Excursion menu')void loadMenu();
- },[date,tab]);
- useEffect(()=>{const onRefresh=()=>{if(tab==='Schedule'){void load(date,true);void loadMenu(true)}if(tab==='Crew members')void loadCrewTripRequests(true);if(tab==='Excursion menu')void loadMenu(true)};window.addEventListener('nirili:auto-refresh',onRefresh);return()=>window.removeEventListener('nirili:auto-refresh',onRefresh)},[date,tab]);
+  if(tab!=='Schedule'||!dateReady)return;
+  visibleDate.current=date;
+  void load(date);
+  const onRefresh=()=>{if(!reader.busy())void load(date,true);};
+  window.addEventListener('nirili:auto-refresh',onRefresh);
+  return()=>{
+   visibleDate.current='';reader.cancel();
+   window.removeEventListener('nirili:auto-refresh',onRefresh);
+  };
+ },[date,tab,dateReady,reader]);
+ useEffect(()=>{
+  const refreshExtras=()=>{
+   if((tab==='Schedule'||tab==='Crew members')&&!crewRequest.current)void loadCrewTripRequests(true);
+   if(tab==='Schedule'||tab==='Excursion menu')void loadMenu(true);
+  };
+  if(tab==='Excursion menu')void loadMenu();else refreshExtras();
+  window.addEventListener('nirili:auto-refresh',refreshExtras);
+  return()=>{crewRequest.current?.abort();crewRequest.current=null;window.removeEventListener('nirili:auto-refresh',refreshExtras);};
+ },[tab]);
  useEffect(()=>{
   if(tab!=='Schedule'||!autoAdvanceDate||date!==maldivesToday()||loading||!schedules.length)return;
   const scheduledTrips=schedules.filter((item:any)=>item.status!=='Cancelled');
@@ -209,7 +258,7 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
    const result:any=await response.json();
    if(!response.ok)throw Error(result.error||'Could not remove excursion request.');
    const rejectedIds=new Set<string>(confirmed?[String(req.id)]:Array.isArray(result.rejectedIds)?result.rejectedIds:[String(req.id)]);
-   setUnscheduledRequests(current=>current.filter((item:any)=>!rejectedIds.has(String(item.id))));
+   setSnapshot(prev=>prev?.date===date?{...prev,unscheduledRequests:prev.unscheduledRequests.filter((item:any)=>!rejectedIds.has(String(item.id)))}:prev);
    setMessage(confirmed?'Confirmed excursion cancelled and removed from active scheduling.':result.rejectedCount>1
     ?'Excursion package rejected. '+result.rejectedCount+' waiting trip legs were removed.'
     :'Excursion rejected and removed from Trips waiting to be scheduled.');
@@ -277,8 +326,8 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
   {key:'combined',title:'Combined Excursions',description:'Popular combinations and multi-activity trips.',items:menu.filter((item:any)=>item.category==='combined')},
   {key:'special',title:'Special Packages',description:'Complete package experiences and special offers.',items:menu.filter((item:any)=>item.category==='special')}
  ];
- const crewName=(id:string)=>resources.crew?.find((x:any)=>x.id===id)?.name||id;
- const vesselName=(id:string)=>resources.vessels?.find((x:any)=>x.id===id)?.name||'Not assigned';
+ const crewName=(id:string)=>resources.crew?.find((x:any)=>x.id===id)?.name||'Crew name unavailable';
+ const vesselName=(id:string)=>resources.vessels?.find((x:any)=>x.id===id)?.name||(id?'Vessel name unavailable':'Not assigned');
  const goproName=(id:string)=>resources.gopros?.find((x:any)=>x.id===id)?.name||'Not assigned';
  const goproCondition=(id:string)=>resources.gopros?.find((x:any)=>x.id===id)?.condition||'';
  const droneName=(id:string)=>resources.drones?.find((x:any)=>x.id===id)?.name||'Not assigned';
@@ -293,15 +342,20 @@ export default function ExcursionScheduler({data,mutate}:{data?:any;mutate?:(bod
    {tab==='Bookings'&&<ExcursionBookings/>}
 
    {tab==='Schedule'&&<section className="excursion-panel">
-    <div className="excursion-panel-head"><div><h3>Schedule</h3><p>Create and manage excursion trips manually, including trip times, boats, crew and guest-requested trips.</p></div><div style={{display:'flex',gap:10,flexWrap:'wrap'}}><AdminExcursionBooking schedules={schedules} sharedBoatGroups={sharedBoatGroups} resources={resources} stays={data?.stays||[]} menu={menu} date={date} onSaved={()=>load(date)} onMessage={setMessage}/><button type="button" className="excursion-primary-btn" onClick={createSchedule}>+ Create schedule</button><ExcursionShareTimetable key={date} date={date} disabled={loading||saving}/></div></div>
+    <div className="excursion-panel-head"><div><h3>Schedule</h3><p>Create and manage excursion trips manually, including trip times, boats, crew and guest-requested trips.</p></div><div style={{display:'flex',gap:10,flexWrap:'wrap'}}>{current&&<AdminExcursionBooking key={"book-"+date} schedules={schedules} sharedBoatGroups={sharedBoatGroups} resources={resources} stays={data?.stays||[]} menu={menu} date={date} onSaved={()=>load(date)} onMessage={setMessage}/>}<button type="button" className="excursion-primary-btn" disabled={!current} onClick={createSchedule}>+ Create schedule</button>{current&&<ExcursionShareTimetable key={date} date={date} disabled={loading||saving}/>}</div></div>
     <p className="excursion-guide-notice"><strong>Guide rule: 5 or more confirmed passengers require at least 3 guides.</strong>Assign at least 3 crew members to the trip; assigned crew count as guides. Trips needing more crew are flagged below; existing bookings are kept.</p>
     {unscheduledRequests.length>0&&<section className="excursion-unscheduled-requests"><div className="excursion-unscheduled-head"><div><small>NOT SCHEDULED</small><h4>Trips waiting to be scheduled</h4><p>These bookings do not yet have a suitable trip. Create the trip here; once the booking is scheduled successfully, it is removed from this list automatically.</p></div><span>{unscheduledRequests.length} waiting</span></div><div className="excursion-unscheduled-list">{unscheduledRequests.map((req:any)=><article key={req.id}><div><strong>{req.name}</strong><p>{req.guest} · {req.inHouse?'In-house':'Walk-in'}{req.room?' · Room '+req.room:''} · {req.quantity} guest{req.quantity===1?'':'s'} · {req.adults} adult{req.adults===1?'':'s'} · {req.children} child{req.children===1?'':'ren'} · {req.infants} under 3</p><small>{displayDate(req.date)} · {money(req.quotedCents)} total{req.privateBoatRequested?' · PRIVATE BOAT +$50':''}{req.preferredTime?' · '+(req.alreadyConfirmed?'Booked':'Suggested')+' '+req.preferredTime+(req.preferredEndTime?'–'+req.preferredEndTime:''):''}{req.alreadyConfirmed?' · CONFIRMED – needs trip assignment':''}{req.buggyRequested?' · Buggy '+(req.inHouse?'included':'requested'):''}{req.notes?' · '+req.notes:''}</small></div><div className="excursion-request-actions"><button type="button" className="excursion-secondary-btn" disabled={requestBusy===req.id} onClick={()=>rejectUnscheduledRequest(req)}>{requestBusy===req.id?'Removing…':'Reject'}</button>{!req.privateBoatRequested&&!isRomanticBeachDinner(req)&&<button type="button" className="excursion-secondary-btn" disabled={requestBusy===req.id} onClick={()=>{setAssignExisting(req);setAssignTripId('');setMessage('');}}>Assign trip</button>}<button type="button" className="excursion-primary-btn" disabled={requestBusy===req.id} onClick={()=>openRequestScheduler(req)}>{isRomanticBeachDinner(req)?'Confirm dinner':req.privateBoatRequested?'Create private trip':'Create schedule'}</button></div></article>)}</div></section>}
     <div className="excursion-schedule-tools"><button type="button" aria-label="Show previous excursion schedule day" onClick={()=>moveScheduleDate(-1)}>← Previous day</button><label>Date<DateFieldDMY value={date} onChange={selectScheduleDate} ariaLabel="Schedule date"/></label><button type="button" aria-label="Show next excursion schedule day" onClick={()=>moveScheduleDate(1)}>Next day →</button></div>
     {message&&<p className="excursion-schedule-message" role="status">{message}</p>}
     {crewTripRequests.length>0&&<section className="crew-trip-admin-requests"><div className="crew-trip-admin-head"><div><small>CREW REQUESTS</small><h4>Crew unable to attend</h4><p>A leave request can only be approved after Admin chooses an available replacement. Approval replaces the crew member immediately in the trip assignment.</p></div><span>{crewTripRequests.length} pending</span></div><div className="crew-trip-admin-list">{crewTripRequests.map((request:any)=>{const replacementChoices=crewPool.filter((member:any)=>member.active!==false&&member.active!==0&&member.id!==request.crewId&&!(request.assignedCrewIds||[]).includes(member.id));const replacementId=crewReplacements[request.id]||'';return <article key={request.id}><div className="crew-trip-admin-main"><strong>{request.crewName}</strong><h5>{request.tripNames.join(' + ')}</h5><p>{displayDate(request.date)} · {request.time}{request.endTime?'–'+request.endTime:''} · Maldives time</p><blockquote>{request.reason}</blockquote></div><div className="crew-trip-admin-actions"><label className="crew-replacement-select"><span>Replacement crew</span><select value={replacementId} disabled={crewRequestBusy===request.id} onChange={event=>setCrewReplacements({...crewReplacements,[request.id]:event.target.value})}><option value="">Choose replacement before approval</option>{replacementChoices.map((member:any)=><option key={member.id} value={member.id}>{member.name}</option>)}</select>{!replacementChoices.length&&<small>No unassigned active crew are available.</small>}</label><div className="crew-trip-admin-action-buttons"><button type="button" className="excursion-secondary-btn" disabled={crewRequestBusy===request.id} onClick={()=>reviewCrewTripRequest(request,'Declined')}>Decline</button><button type="button" className="excursion-primary-btn" disabled={crewRequestBusy===request.id||!replacementId} onClick={()=>reviewCrewTripRequest(request,'Approved')}>{crewRequestBusy===request.id?'Saving…':'Approve & replace'}</button></div></div></article>})}</div></section>}
 
-    {loading?<div className="excursion-empty-state"><strong>Loading schedule…</strong></div>:schedules.length?<div className="excursion-timetable"><div className="excursion-timetable-head"><span>Trip</span><span>Guests</span><span>Actions</span></div><div className="excursion-day-list">{schedules.map((item:any,index:number)=>{const group=item.sharedBoatKey?sharedBoatGroups[item.sharedBoatKey]:null;const shared=!!group&&group.scheduleIds?.length>1;const booked=shared?group.bookedPax:(item.bookedPax||0);const pending=shared?group.pendingPax:(item.pendingPax||0);const capacity=shared?group.capacity:item.capacity;const full=booked>=capacity;const requests=item.requests||[],extra=item.extraVesselBookings||[];return <article key={item.id} className={(item.status==='Closed'?'is-closed ':'')+(item.status==='Cancelled'?'is-cancelled ':'')+(shared?'is-shared-boat ':'')+(full?'is-full':'')}>
-     <div className="excursion-trip-cell excursion-trip-summary"><div className="excursion-trip-top"><div className="excursion-trip-identity"><span className="excursion-trip-number">Trip {index+1}</span><strong className="excursion-trip-name">{item.name}</strong></div><div className="excursion-trip-time-range"><div><small>Departure</small><strong>{item.time}</strong></div><span aria-hidden="true">→</span><div><small>End</small><strong>{item.endTime||'—'}</strong></div></div></div><div className="excursion-trip-badges"><span>{item.status}</span><span className="excursion-trip-status-badge">{item.tripStatus||'Excursion scheduled'}</span>{shared&&<span className="shared-boat-badge">Same boat</span>}{item.privateTrip&&<span className="private-trip-badge">Private boat</span>}{requests.length>0&&<span className="request-badge">{requests.length} request{requests.length===1?'':'s'} waiting</span>}</div><div className="excursion-trip-ops"><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAssignment(item,'vessel')}><small>Vessel</small><strong>{vesselName(item.vesselId)}</strong><span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to assign'}</span></button><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAssignment(item,'crew')}><small>Crew</small><strong>{item.crewIds?.length?item.crewIds.map(crewName).join(', '):'—'}</strong>{item.crewReplacementNeeded&&<em>Replacement needed</em>}{item.guideRule?.requiredGuides>0&&<em>{item.guideRule.assignedGuides}/{item.guideRule.requiredGuides} guides</em>}<span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to assign'}</span></button><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAccessories(item,index+1)}><small>Accessories</small><div className="excursion-trip-accessories">{isSnorkelingTrip(item.name)?<span className={item.goproId&&goproCondition(item.goproId)==='Available'?'':'missing'}>GoPro: {item.goproId?goproName(item.goproId):'—'}</span>:null}{isDroneRequiredTrip(item.name)?<span className={item.droneId&&droneCondition(item.droneId)==='Available'?'':'missing'}>Drone: {item.droneId?droneName(item.droneId):'—'}</span>:null}{!isSnorkelingTrip(item.name)&&!isDroneRequiredTrip(item.name)&&<span>Not required</span>}</div><span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to manage'}</span></button><div><small>Capacity</small><strong>{booked} / {capacity}</strong>{pending>0&&<em>{pending} pending</em>}</div></div>{shared&&<small className="shared-capacity-note">This departure shares one vessel and capacity with another excursion.</small>}{item.returnTime&&<p className="resort-return-time"><strong>Return pickup:</strong> {item.returnTime}</p>}{item.status==='Cancelled'&&item.cancellationReason&&<p className="excursion-cancellation-reason"><strong>Cancelled:</strong> {item.cancellationReason}</p>}{item.notes&&<p className="excursion-trip-notes">{item.notes}</p>}</div>
+    {current?.warning&&<p role="status" className="excursion-schedule-message">{current.warning}</p>}
+    {loadError?<div role="alert" className="excursion-empty-state">
+     <strong>Could not load the schedule for {displayDate(date)}</strong>
+     <p>{loadError}</p>
+     <button type="button" className="excursion-primary-btn" onClick={()=>void load(date)}>Retry schedule</button>
+    </div>:loading?<div className="excursion-empty-state" role="status"><strong>Loading schedule for {displayDate(date)}…</strong></div>:schedules.length?<div className="excursion-timetable"><div className="excursion-timetable-head"><span>Trip</span><span>Guests</span><span>Actions</span></div><div className="excursion-day-list">{schedules.map((item:any,index:number)=>{const group=item.sharedBoatKey?sharedBoatGroups[item.sharedBoatKey]:null;const shared=!!group&&group.scheduleIds?.length>1;const booked=shared?group.bookedPax:(item.bookedPax||0);const pending=shared?group.pendingPax:(item.pendingPax||0);const capacity=shared?group.capacity:item.capacity;const full=booked>=capacity;const requests=item.requests||[],extra=item.extraVesselBookings||[];return <article key={item.id} className={(item.status==='Closed'?'is-closed ':'')+(item.status==='Cancelled'?'is-cancelled ':'')+(shared?'is-shared-boat ':'')+(full?'is-full':'')}>
+     <div className="excursion-trip-cell excursion-trip-summary"><div className="excursion-trip-top"><div className="excursion-trip-identity"><span className="excursion-trip-number">Trip {index+1}</span><strong className="excursion-trip-name">{item.name}</strong></div><div className="excursion-trip-time-range"><div><small>Departure</small><strong>{item.time}</strong></div><span aria-hidden="true">→</span><div><small>End</small><strong>{item.endTime||'—'}</strong></div></div></div><div className="excursion-trip-badges"><span>{item.status}</span><span className="excursion-trip-status-badge">{item.tripStatus||'Excursion scheduled'}</span>{shared&&<span className="shared-boat-badge">Same boat</span>}{item.privateTrip&&<span className="private-trip-badge">Private boat</span>}{requests.length>0&&<span className="request-badge">{requests.length} request{requests.length===1?'':'s'} waiting</span>}</div><div className="excursion-trip-ops"><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAssignment(item,'vessel')}><small>Vessel</small><strong>{item.vesselLabel||vesselName(item.vesselId)}</strong><span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to assign'}</span></button><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAssignment(item,'crew')}><small>Crew</small><strong>{item.crewIds?.length?item.crewIds.map((id:string,index:number)=>item.crewLabels?.[index]||crewName(id)).join(', '):'—'}</strong>{item.crewReplacementNeeded&&<em>Replacement needed</em>}{item.guideRule?.requiredGuides>0&&<em>{item.guideRule.assignedGuides}/{item.guideRule.requiredGuides} guides</em>}<span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to assign'}</span></button><button type="button" className="excursion-trip-op-button" disabled={item.status==='Cancelled'} onClick={()=>openAccessories(item,index+1)}><small>Accessories</small><div className="excursion-trip-accessories">{isSnorkelingTrip(item.name)?<span className={item.goproId&&goproCondition(item.goproId)==='Available'?'':'missing'}>GoPro: {item.goproId?goproName(item.goproId):'—'}</span>:null}{isDroneRequiredTrip(item.name)?<span className={item.droneId&&droneCondition(item.droneId)==='Available'?'':'missing'}>Drone: {item.droneId?droneName(item.droneId):'—'}</span>:null}{!isSnorkelingTrip(item.name)&&!isDroneRequiredTrip(item.name)&&<span>Not required</span>}</div><span className="excursion-trip-op-hint">{item.status==='Cancelled'?'Cancelled':'Tap to manage'}</span></button><div><small>Capacity</small><strong>{booked} / {capacity}</strong>{pending>0&&<em>{pending} pending</em>}</div></div>{shared&&<small className="shared-capacity-note">This departure shares one vessel and capacity with another excursion.</small>}{item.returnTime&&<p className="resort-return-time"><strong>Return pickup:</strong> {item.returnTime}</p>}{item.status==='Cancelled'&&item.cancellationReason&&<p className="excursion-cancellation-reason"><strong>Cancelled:</strong> {item.cancellationReason}</p>}{item.notes&&<p className="excursion-trip-notes">{item.notes}</p>}</div>
      <div className="excursion-pax-cell excursion-guest-names-cell">{item.guestNames?.length?<div className="excursion-scheduled-guests">{item.guestNames.map((name:string,guestIndex:number)=><span key={guestIndex}>{name}</span>)}</div>:<small>No scheduled guests</small>}{pending>0&&<small>{pending} pending</small>}</div>
      <div className="excursion-day-actions">{item.status!=='Cancelled'&&<AdminExcursionBooking schedules={schedules} sharedBoatGroups={sharedBoatGroups} resources={resources} stays={data?.stays||[]} menu={menu} date={date} initialScheduleId={item.id} triggerLabel="Book" onSaved={()=>load(date)} onMessage={setMessage}/>}<button type="button" className="excursion-secondary-btn" disabled={item.status==='Cancelled'} onClick={()=>editSchedule(item,index+1)}>Edit trip</button>{item.status==='Cancelled'?<button type="button" className="excursion-cancelled-btn" disabled>Cancelled</button>:<button type="button" className="excursion-delete-btn" disabled={saving} onClick={()=>openCancelSchedule(item)}>Cancel</button>}<ExcursionGuestListButton scheduleId={item.id} tripName={item.name} date={item.date}/></div>
      {(extra.length>0||requests.length>0)&&<div className="excursion-row-detail">{extra.length>0&&<div className="extra-vessel-list">{extra.map((b:any)=><div key={b.id}><strong>Extra vessel: {b.vessel||vesselName(b.vesselId)}</strong> · {b.quantity} pax · {b.guest} · Room {b.room}</div>)}</div>}{requests.length>0&&<div className="excursion-request-list">{requests.map((req:any)=>{const choices=availableVessels.filter((v:any)=>v.id!==item.vesselId);return <div key={req.id} className="excursion-request-card"><div><strong>{req.guest} · Room {req.room}</strong><div>{req.name} · {req.quantity} seat{req.quantity===1?'':'s'} requested · {req.adults} adult{req.adults===1?'':'s'} · {req.children} child{req.children===1?'':'ren'} · {req.infants} under 3 · OVER CAPACITY REQUEST{req.buggyRequested?' · '+(req.inHouse?'BUGGY PICKUP INCLUDED':'BUGGY PICKUP REQUESTED'):''}{req.notes?' · '+req.notes:''}</div><small>Matched to this scheduled departure. Approval requires assigning a new vessel.</small></div><div className="excursion-request-actions"><select aria-label={'New vessel for '+req.guest} value={requestVessels[req.id]||''} onChange={e=>setRequestVessels(v=>({...v,[req.id]:e.target.value}))}><option value="">Assign new vessel</option>{choices.map((v:any)=><option key={v.id} value={v.id}>{v.name}</option>)}</select><button type="button" className="excursion-secondary-btn" disabled={requestBusy===req.id} onClick={()=>decideRequest(req.id,'Declined')}>Decline</button><button type="button" className="excursion-primary-btn" disabled={requestBusy===req.id||!requestVessels[req.id]} onClick={()=>decideRequest(req.id,'Approved')}>{requestBusy===req.id?'Saving…':'Approve'}</button></div></div>})}</div>}</div>}

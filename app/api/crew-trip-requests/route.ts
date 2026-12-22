@@ -70,8 +70,8 @@ function combinedTripStatus(value:any){
  if(status==='Arrived'||status==='Completed'||status==='Arrived & Completed')return 'Arrived & Completed';
  return status||'Excursion scheduled';
 }
-async function allSchedules(){
- const rows=(await authDb().prepare('SELECT key,payload,revision FROM operation_records WHERE key LIKE ?').bind(schedulePrefix+'%').all<any>()).results||[];
+async function allSchedules(date?:string){
+ const rows=(await authDb().prepare('SELECT key,payload,revision FROM operation_records WHERE key LIKE ?').bind(schedulePrefix+(date?date+':':'')+'%').all<any>()).results||[];
  return rows.map((row:any)=>{try{return {...JSON.parse(row.payload||'{}'),revision:Number(row.revision)||1,_key:row.key}}catch{return null}}).filter(Boolean);
 }
 async function allRequests(){
@@ -96,16 +96,22 @@ function requestView(request:any,schedules:any[]){
  };
 }
 
-export async function GET(){
+export async function GET(r?:Request){
  const user=await currentUser();
  if(!user)return Response.json({error:'Login required.'},{status:401,headers});
  try{
-  const schedules=await allSchedules(),requests=await allRequests();
   if(user.role==='admin'||hasPermission(user,'excursions_manager')){
-   const visible=requests.filter((request:any)=>request.status==='Pending'||Date.parse(request.createdAt||'')>Date.now()-30*86400000).sort((a:any,b:any)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+   const pendingOnly=r&&new URL(r.url).searchParams.get('pending')==='1';
+   const requests=await allRequests();
+   const visible=requests.filter((request:any)=>request.status==='Pending'||(!pendingOnly&&Date.parse(request.createdAt||'')>Date.now()-30*86400000)).sort((a:any,b:any)=>String(b.createdAt).localeCompare(String(a.createdAt)));
+   // The admin panel needs crew assignments only on dates with visible requests.
+   const days=[...new Set<string>(visible.map((item:any)=>String(item.date||'')))];
+   const schedules=days.length<=6&&days.every(day=>/^\d{4}-\d{2}-\d{2}$/.test(day))
+    ?(await Promise.all(days.map(day=>allSchedules(day)))).flat():await allSchedules();
    return Response.json({mode:'admin',requests:visible.map((request:any)=>requestView(request,schedules)),pendingCount:visible.filter((request:any)=>request.status==='Pending').length},{headers});
   }
   if(!hasPermission(user,'crew_location'))return Response.json({error:'Crew Member access required.'},{status:403,headers});
+  const [schedules,requests]=await Promise.all([allSchedules(),allRequests()]);
   const savedState=await state(),crew=await ensureLinkedCrew(savedState,user),resources=excursionResources(savedState);
   const today=islandToday();
   const assigned=schedules.filter((schedule:any)=>{

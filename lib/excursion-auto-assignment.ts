@@ -13,9 +13,9 @@ async function schedulesForDate(date:string){
  return (rows.results||[]).map((row:any)=>JSON.parse(row.payload)).sort((a:any,b:any)=>String(a.time||'').localeCompare(String(b.time||''))||String(a.name||'').localeCompare(String(b.name||'')));
 }
 
-export async function autoAssignExcursionOrder(state:any,order:any){
+export async function autoAssignExcursionOrder(state:any,order:any,daySchedules?:any[]){
  if(!order||order.kind!=='excursion'||!order.date||order.privateBoatRequested===true||order.specialPackage===true||order.packageGroupId)return null;
- const allSchedules=(await schedulesForDate(order.date)).filter((schedule:any)=>isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
+ const allSchedules=(daySchedules??await schedulesForDate(order.date)).filter((schedule:any)=>schedule.date===order.date&&isManualExcursionSchedule(schedule)&&schedule.status==='Open'&&!excursionDeparturePassed(schedule.date,schedule.time));
  const chosen=chooseAutoAssignmentCandidate(order,allSchedules,state.orders||[]);
  if(!chosen)return null;
 

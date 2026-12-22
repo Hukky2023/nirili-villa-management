@@ -134,53 +134,76 @@ function crewConflict(schedules:any[],candidate:{date:string;time:string;endTime
  return null;
 }
 
-async function schedulesForDate(date:string){
+async function schedulesForDate(date:string,requireVerifiedRead=false){
  try{
   const primary=await readExcursionSchedulesPrimary(date);
-  if(primary.length)return primary.map((row:any)=>({...row})).sort((a:any,b:any)=>String(a.time||'').localeCompare(String(b.time||''))||String(a.name||'').localeCompare(String(b.name||'')));
- }catch{}
+  if(primary?.length)return primary.map((row:any)=>({...row})).sort((a:any,b:any)=>String(a.time||'').localeCompare(String(b.time||''))||String(a.name||'').localeCompare(String(b.name||'')));
+ }catch(error){
+  // Do not label an older mirror as current when the primary day read failed.
+  if(requireVerifiedRead)throw error;
+ }
  const rows=await authDb().prepare('SELECT key,payload,revision FROM operation_records WHERE key LIKE ?').bind(prefix+date+':%').all<any>();
- return (rows.results||[]).map((row:any)=>({...JSON.parse(row.payload),revision:row.revision})).sort((a:any,b:any)=>a.time.localeCompare(b.time)||a.name.localeCompare(b.name));
+ return (rows.results||[]).map((row:any)=>({...JSON.parse(row.payload),revision:row.revision})).sort((a:any,b:any)=>String(a.time||'').localeCompare(String(b.time||''))||String(a.name||'').localeCompare(String(b.name||'')));
 }
 
 export async function GET(r:Request){
+ const headers={'Cache-Control':'private, no-store','Vary':'Cookie'};
  const user=await currentUser();
- if(!hasPermission(user,'edit_excursions')&&!hasPermission(user,'excursions_manager'))return Response.json({error:'Excursion editing permission is required.'},{status:403});
+ if(!hasPermission(user,'edit_excursions')&&!hasPermission(user,'excursions_manager'))return Response.json({error:'Sign in with excursion editing permission to view the schedule.'},{status:403,headers});
  const date=new URL(r.url).searchParams.get('date')||'';
- if(!validDate(date))return Response.json({error:'Valid schedule date required.'},{status:400});
+ if(!validDate(date))return Response.json({error:'Valid schedule date required.'},{status:400,headers});
  try{
-  const rawAll=await schedulesForDate(date);
-  // Cancelled trips remain stored for history/audit, but are removed from the live admin schedule screen.
-  const loaded=await loadStays(),state=loaded.state;
-  const raw=rawAll.filter((schedule:any)=>schedule.status!=='Cancelled'&&(isManualExcursionSchedule(schedule)||(state.orders||[]).some((order:any)=>order.kind==='excursion'&&order.status!=='Cancelled'&&matches(order,schedule))));
-  const recoveredOrders:any[]=[];
-  for(const order of state.orders||[]){
-   if(order?.kind!=='excursion'||order.date!==date||order.status==='Cancelled'||order.approvalStatus!=='Pending'||order.unscheduledRequest!==true)continue;
-   // A schedule refresh must not confirm a request that still needs staff approval.
-   if(order.partnerApprovalRequired===true)continue;
-   if(await autoAssignExcursionOrder(state,order))recoveredOrders.push(order);
-  }
-  if(recoveredOrders.length){
-   const saved=await saveStayAccess(state,loaded.revision,'system:excursion-auto-reconcile');
-   if(!saved)throw Error('Excursion bookings changed during automatic schedule recovery. Refresh and try again.');
-   for(const order of recoveredOrders){
-    await sendPartnerConfirmation(state.orders,order);
-    if(order.source==='External guest website'&&order.email&&order.manageToken)try{
-     await sendExternalExcursionUpdatedEmail({
-      email:order.email,guest:order.guest,reference:order.packageGroupId||order.id,excursion:order.packageName||order.name,
-      date:order.date,time:order.time||'',endTime:order.endTime||'',quantity:Number(order.quantity)||0,
-      quotedCents:Number(order.packageTotalCents)||Number(order.quotedCents)||Number(order.cents)||0,
-      hotel:order.hotel,manageToken:order.manageToken,eventId:'auto-reconcile-'+order.id+'-'+order.date+'-'+order.scheduleId
-     });
-    }catch{}
+  // One day read and one stay snapshot, irrespective of the number of pending requests.
+  const readDay=async()=>{
+   const [records,loaded]=await Promise.all([schedulesForDate(date,true),loadStays()]);
+   if(records.some((trip:any)=>trip?.date!==date))throw Error('Schedule date mismatch');
+   return {records,loaded};
+  };
+  const initial=await readDay();
+  let records=initial.records,state=initial.loaded.state,warning='';
+  try{
+   const recoveredOrders:any[]=[];
+   for(const order of state.orders||[]){
+    if(order?.kind!=='excursion'||order.date!==date||order.status==='Cancelled'||order.approvalStatus!=='Pending'||order.unscheduledRequest!==true)continue;
+    // A schedule refresh must not confirm a request that still needs staff approval.
+    if(order.partnerApprovalRequired===true)continue;
+    if(await autoAssignExcursionOrder(state,order,records))recoveredOrders.push(order);
    }
+   if(recoveredOrders.length){
+    const saved=await saveStayAccess(state,initial.loaded.revision,'system:excursion-auto-reconcile');
+    if(!saved)throw Error('Excursion bookings changed during automatic schedule recovery. Refresh and try again.');
+    for(const order of recoveredOrders){
+     await sendPartnerConfirmation(state.orders,order);
+     if(order.source==='External guest website'&&order.email&&order.manageToken)try{
+      await sendExternalExcursionUpdatedEmail({
+       email:order.email,guest:order.guest,reference:order.packageGroupId||order.id,excursion:order.packageName||order.name,
+       date:order.date,time:order.time||'',endTime:order.endTime||'',quantity:Number(order.quantity)||0,
+       quotedCents:Number(order.packageTotalCents)||Number(order.quotedCents)||Number(order.cents)||0,
+       hotel:order.hotel,manageToken:order.manageToken,eventId:'auto-reconcile-'+order.id+'-'+order.date+'-'+order.scheduleId
+      });
+     }catch{}
+    }
+   }
+  }catch{
+   // A concurrent save can invalidate the reconciliation. Discard every local
+   // change and read the committed data once, without repeating writes or mail.
+   const committed=await readDay();
+   records=committed.records;state=committed.loaded.state;
+   warning='Showing the saved schedule. Please review pending requests before assigning trips.';
+   console.warn('Excursion reconciliation deferred for',date);
   }
-  const orders=Array.isArray(state.orders)?state.orders:[];
+  // Reuse a day-sized list for every manifest and guide calculation. Keep
+  // undated legacy orders for the existing unique-ID manifest fallback.
+  const orders=(state.orders||[]).filter((o:any)=>o?.kind==='excursion'&&
+   (o.date===date||(!o.date&&(!o.schedule?.date||o.schedule.date===date))));
+  const dayState={orders,stays:state.stays};
   const resources=excursionResources(state);
+  const raw=records.filter((schedule:any)=>schedule.status!=='Cancelled'&&
+   (isManualExcursionSchedule(schedule)||orders.some((order:any)=>matches(order,schedule))));
   const schedules=raw.map((s:any)=>{
    // Use the same manifest resolver as View Guests and Share Timetable so schedule
    // occupancy, guest names and shared timetable can never disagree for the same trip.
-   const manifest=buildExcursionManifest(s,raw,state,resources,()=>false);
+   const manifest=buildExcursionManifest(s,raw,dayState,resources,()=>false);
    const mainBookings=manifest.bookings.filter((booking:any)=>!booking.separateVessel);
    const bookedPax=manifest.totals.mainVesselPax;
    const confirmedPax=manifest.totals.pax;
@@ -193,7 +216,9 @@ export async function GET(r:Request){
     id:booking.id,guest:booking.guest,room:booking.room||'',quantity:booking.guests,
     vessel:booking.vessel||'',createdAt:booking.createdAt||''
    }));
-   return {...s,priceCents:Number(s.priceCents)||0,bookedPax,confirmedPax,guestNames,pendingPax,sharedBoatKey:sharedKey(s),pendingOrders,extraVesselBookings};
+   const vesselLabel=resources.vessels.find((v:any)=>v.id===s.vesselId)?.name||'';
+   const crewLabels=(Array.isArray(s.crewIds)?s.crewIds:[]).map((id:string)=>resources.crew.find((c:any)=>c.id===id)?.name||'');
+   return {...s,vesselLabel,crewLabels,priceCents:Number(s.priceCents)||0,bookedPax,confirmedPax,guestNames,pendingPax,sharedBoatKey:sharedKey(s),pendingOrders,extraVesselBookings};
   });
   const groups:Record<string,{scheduleIds:string[],bookedPax:number,pendingPax:number,capacity:number}>={};
   for(const s of schedules){
@@ -222,8 +247,8 @@ export async function GET(r:Request){
    quotedCents:Math.max(0,Number(o.quotedCents)||0),unitPriceCents:Math.max(0,Number(o.unitPriceCents)||0),pricingUnit:o.pricingUnit||'guest',
    buggyRequested:!!o.buggyRequested,privateBoatRequested:!!o.privateBoatRequested,privateBoatSurchargeCents:Number(o.privateBoatSurchargeCents)||0,preferredTime:o.preferredTime||o.time||o.schedule?.time||'',preferredEndTime:o.preferredEndTime||o.endTime||o.schedule?.endTime||'',alreadyConfirmed:o.approvalStatus!=='Pending',serviceType:o.serviceType||'',serviceRequest:!!o.serviceRequest,notes:o.notes||'',source:o.source||'',createdAt:o.createdAt||''
   }));
-  return Response.json({date,schedules:enriched,sharedBoatGroups:groups,unscheduledRequests,canEdit:hasPermission(user,'edit_excursions')||hasPermission(user,'excursions_manager')},{headers:{'Cache-Control':'no-store'}});
- }catch(error){console.error('Excursion schedule GET failed:',error);return Response.json({error:'Could not load excursion schedules.'},{status:503});}
+  return Response.json({date,warning,schedules:enriched,sharedBoatGroups:groups,unscheduledRequests,canEdit:hasPermission(user,'edit_excursions')||hasPermission(user,'excursions_manager')},{headers});
+ }catch(error){console.error('Excursion schedule GET failed:',error);return Response.json({error:'Could not load excursion schedules.'},{status:503,headers});}
 }
 
 export async function POST(r:Request){
