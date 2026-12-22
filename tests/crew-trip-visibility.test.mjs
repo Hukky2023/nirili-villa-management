@@ -47,3 +47,23 @@ test('trips without confirmed passengers remain excluded',async()=>{
   assert.equal((await loadTrips(schedules,'sifaah',orders)).length,0);
  }
 });
+
+test('admin pending panel reads only the requested crew dates and skips empty lists',async()=>{
+ const reads=[],requests=[];
+ const db={prepare(){return {bind(pattern){this.pattern=pattern;return this;},async all(){
+  reads.push(this.pattern);
+  const rows=this.pattern==='crew-trip-request:%'?requests:[trip('fish')];
+  return {results:rows.map(item=>({payload:JSON.stringify(item)}))};
+ }}}};
+ const context=vm.createContext({Response,Request,URL,authDb:()=>db,currentUser:async()=>({role:'admin'})});
+ vm.runInContext(compiled,context);
+ const pending=async()=>await (await vm.runInContext("GET(new Request('https://example.test/api/crew-trip-requests?pending=1'))",context)).json();
+ assert.equal((await pending()).pendingCount,0);
+ assert.deepEqual(reads,['crew-trip-request:%']);
+ requests.push({id:'pending',scheduleId:'fish',date:'2026-09-30',status:'Pending',crewId:members[0].id},
+  {id:'old',scheduleId:'other',date:'2026-09-29',status:'Approved',createdAt:new Date().toISOString()});
+ const result=await pending();
+ assert.equal(result.requests.length,1);
+ assert.equal(result.requests[0].stillAssigned,true);
+ assert.deepEqual(reads,['crew-trip-request:%','crew-trip-request:%','excursion-schedule:2026-09-30:%']);
+});

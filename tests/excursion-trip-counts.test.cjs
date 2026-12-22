@@ -278,3 +278,66 @@ test('a shared departure cannot mark an unreviewed sibling roster departed', asy
   assert.match((await response.json()).error, /every trip sharing this departure/);
   assert.equal(client.saves(), 0);
 });
+
+test('a delayed 22 December response cannot replace the 23 December schedule', async t => {
+  const reader = loader()('lib/excursion-day-reader.ts').createExcursionDayReader();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (url, {signal}) => new Promise(resolve => requests.push({url, signal, resolve})));
+  const older = reader.read('2026-12-22');
+  const next = reader.read('2026-12-23');
+  assert.equal(requests[0].signal.aborted, true);
+  const day = date => Response.json({date, schedules: [{date, id: 'daily'}], unscheduledRequests: []});
+  requests[1].resolve(day('2026-12-23'));
+  assert.equal((await next).date, '2026-12-23');
+  requests[0].resolve(day('2026-12-22'));
+  assert.equal(await older, null);
+  assert.equal(reader.busy(), false);
+});
+
+test('503, wrong dated trips and stale waiting requests are distinct from a successful empty schedule', async t => {
+  const reader = loader()('lib/excursion-day-reader.ts').createExcursionDayReader();
+  const date = '2026-12-23', other = {date: '2026-12-22'};
+  const results = [
+    new Response('', {status: 503}),
+    Response.json({date, schedules: [other], unscheduledRequests: []}),
+    Response.json({date, schedules: [], unscheduledRequests: [other]}),
+    Response.json({date, schedules: [], unscheduledRequests: []}),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => results.shift());
+  await assert.rejects(reader.read(date), /unavailable/);
+  await assert.rejects(reader.read(date), /match/);
+  await assert.rejects(reader.read(date), /match/);
+  assert.deepEqual((await reader.read(date)).schedules, []);
+});
+
+test('schedule recovery reuses one day read and discards unsaved assignments on revision conflict', async () => {
+  const date = '2026-12-23', trip = {...selected, date}, pending = booking({
+    date, scheduleId: '', status: 'Awaiting scheduling', approvalStatus: 'Pending', unscheduledRequest: true,
+  });
+  const other = {...pending, id: 'waiting-b', partnerApprovalRequired: true};
+  let reads = 0, writes = 0, attempts = 0, mail = 0;
+  const load = loader({
+    'cloudflare:workers': {env: {}},
+    '../../../lib/auth': {currentUser: async () => ({role: 'admin'}), hasPermission: () => true},
+    '../../../lib/supabase-bridge': {readExcursionSchedulesPrimary: async () => {reads++; return [trip];}},
+    '../../../lib/stays': {loadStays: async () => ({state: {orders: structuredClone([pending, other]), stays: []}, revision: 7})},
+    '../../../lib/excursion-workflow': {excursionResources: () => resources},
+    '../../../lib/excursion-auto-assignment': {autoAssignExcursionOrder: async (_state, order, rows) => {
+      attempts++;
+      if (rows?.[0]?.id !== trip.id || order.partnerApprovalRequired) throw Error('Unexpected assignment');
+      Object.assign(order, {scheduleId: trip.id, approvalStatus: 'Approved', status: 'Scheduled'});
+      return {schedule: trip};
+    }},
+    '../../../lib/stay-login': {saveStayAccess: async () => {writes++; return false;}},
+    '../../../lib/partner-confirmation': {sendPartnerConfirmation: async () => {mail++;}},
+  });
+  const result = await load('app/api/excursion-schedules/route.ts').GET(new Request('https://example.test/api/excursion-schedules?date=' + date));
+  assert.equal(result.status, 200);
+  const body = await result.json();
+  assert.deepEqual({reads, writes, attempts, mail}, {reads: 2, writes: 1, attempts: 1, mail: 0});
+  assert.match(body.warning, /saved schedule/);
+  assert.equal(body.unscheduledRequests.length, 2);
+  assert.equal(body.schedules[0].bookedPax, 0);
+  assert.deepEqual(body.schedules[0].crewLabels, ['Guide A']);
+  assert.equal(body.schedules[0].vesselLabel, 'Boat A');
+});

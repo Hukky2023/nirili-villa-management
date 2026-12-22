@@ -1,4 +1,5 @@
 'use client';
+import {createExcursionDayReader} from '../lib/excursion-day-reader';
 import PackageTripDates from './package-trip-dates';
 import {packageSelection,type PackageDates} from '../lib/special-package-booking';
 import {useEffect,useMemo,useState} from 'react';
@@ -65,16 +66,20 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
   finally{setLoadingMenu(false)}
  }
 
+ const reader=useMemo(createExcursionDayReader,[]);
+ useEffect(()=>()=>reader.cancel(),[reader]);
  async function loadDay(nextDate:string){
+  reader.cancel();setLoadingDay(false);setFormError('');
   setBookingDate(nextDate);setForm((x:any)=>({...x,scheduleId:'',menuItemId:'',vesselId:'',privateBoatRequested:false}));
+  setDaySchedules([]);setDayGroups({});
+  if(!nextDate)return;
   if(nextDate===date){setDaySchedules(schedules);setDayGroups(sharedBoatGroups);return;}
   setLoadingDay(true);onMessage('');
   try{
-   const r=await fetch('/api/excursion-schedules?date='+encodeURIComponent(nextDate),{cache:'no-store'}),d=await r.json();
-   if(!r.ok)throw Error(d.error||'Could not load excursions for this date.');
-   setDaySchedules(d.schedules||[]);setDayGroups(d.sharedBoatGroups||{});
-  }catch(e){setDaySchedules([]);setDayGroups({});onMessage((e as Error).message)}
-  finally{setLoadingDay(false)}
+   const day=await reader.read(nextDate);
+   if(!day)return;
+   setDaySchedules(day.schedules);setDayGroups(day.sharedBoatGroups||{});setLoadingDay(false);
+  }catch(e){setLoadingDay(false);fail((e as Error).message);}
  }
 
  const bookableSchedules=useMemo(()=>daySchedules
@@ -104,7 +109,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
  });
  const money=(c:number)=>'$'+((Number(c)||0)/100).toFixed(2);
 
- function reset(){setPackageDates({});setForm({...blankForm(),scheduleId:initialScheduleId||''});setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups);setFormError('');}
+ function reset(){reader.cancel();setLoadingDay(false);setPackageDates({});setForm({...blankForm(),scheduleId:initialScheduleId||''});setBookingDate(date);setDaySchedules(schedules);setDayGroups(sharedBoatGroups);setFormError('');}
  function fail(message:string){setFormError(message);onMessage('');}
  function close(){if(saving)return;setOpen(false);reset();}
  function resizeGuestArrays(current:any,total:number,categories:string[]){
@@ -147,6 +152,7 @@ export default function AdminExcursionBooking({schedules,sharedBoatGroups,resour
 
  async function submit(e:React.FormEvent){
   e.preventDefault();if(saving)return;setFormError('');
+  if(loadingDay||(selected&&selected.date!==bookingDate)){fail('Wait for the selected date to load.');return;}
   if(!selected&&!selectedOther){fail(choosingOther?'Choose an excursion from the excursion menu.':'Choose an available trip.');return;}
   const total=Number(form.quantity)||0,ageTotal=(Number(form.adults)||0)+(Number(form.children)||0)+(Number(form.infants)||0);
   if(total<1||total>100||ageTotal!==total){fail('Total seats must match Adults + Children + Children under 3.');return;}
