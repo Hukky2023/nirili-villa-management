@@ -22,12 +22,16 @@ async function copyStayToD1(state:any,revision:number,by:string){
  }catch{console.warn('Stay mirror needs synchronization',{revision});}
 }
 
-export async function saveStayAccess(state:any,revision:number,by:string,plan:any=null,revoke:string[]=[],documents:{id:string;payload:string}[]=[],removedDocuments:string[]=[],options:{extraVesselsOnly?:boolean}={}){
- const db=authDb(),extra=await prepareExtraVesselTrips(db,state);
+export async function saveStayAccess(state:any,revision:number,by:string,plan:any=null,revoke:string[]=[],documents:{id:string;payload:string}[]=[],removedDocuments:string[]=[],options:{extraVesselsOnly?:boolean;rosterSchedule?:{key:string;revision:number}}={}){
+ const db=authDb();
+ // A roster-only change must verify the reviewed departure and never move another booking.
+ const extra=options.rosterSchedule
+  ?{trips:[],scheduleDays:[],scheduleReads:[options.rosterSchedule],movedBookings:0}
+  :await prepareExtraVesselTrips(db,state);
  if(options.extraVesselsOnly&&!extra.movedBookings)return true;
  const primary=supabaseBridgeConfigured();
  const marker=crypto.randomUUID(),primaryState={...state,accessWriteId:marker},next=revision+1;
- const hasSideEffects=!!plan||revoke.length>0||documents.length>0||removedDocuments.length>0||extra.scheduleDays.length>0||extra.trips.length>0;
+ const hasSideEffects=!!plan||revoke.length>0||documents.length>0||removedDocuments.length>0||extra.scheduleDays.length>0||extra.scheduleReads.length>0||extra.trips.length>0;
  // The primary validates its own revision. In D1-only installations the token
  // belongs to the local state. Never bind the entire hotel to every statement.
  const guardKey=primary?'internal:stay-transaction':stayKey;

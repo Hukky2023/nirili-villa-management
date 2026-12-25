@@ -3,7 +3,7 @@ import {loadStays, stayKey} from '../../../lib/stays';
 import {saveStayAccess} from '../../../lib/stay-login';
 import {excursionPaid, excursionResources} from '../../../lib/excursion-workflow';
 import {isConfirmedExcursion, toConfirmedExcursionBooking} from '../../../lib/excursion-bookings';
-import {applyExcursionBillEdit,applyExcursionBillingAdjustment,excursionFolioBill,excursionPricing} from '../../../lib/excursion-billing';
+import {adultReductionForBill,reduceAdultsToBill,applyExcursionBillEdit,applyExcursionBillingAdjustment,excursionFolioBill,excursionPricing} from '../../../lib/excursion-billing';
 import {mirrorHotelState,mirrorOperationalRecord,readExcursionSchedulesPrimary,saveOperationalRecordPrimary} from '../../../lib/supabase-bridge';
 import {approveExternalExcursionCancellation,approveExternalExcursionChange,approveExternalExcursionPackageCancellation,ensureExcursionManageState,externalPackageOrders,rejectExternalExcursionAction} from '../../../lib/excursion-manage';
 import {sendExternalExcursionCancelledEmail,sendExternalExcursionRejectedEmail,sendExternalExcursionUpdatedEmail} from '../../../lib/excursion-email';
@@ -101,7 +101,9 @@ export async function GET(request?: Request) {
         // Never guess between two different departures sharing a name and time.
         schedule = matches.length === 1 ? matches[0] : matches.find(s => !!s.vesselId && s.vesselId === order.schedule?.vesselId);
       }
-      return {...toConfirmedExcursionBooking(order, stays.get(order.stayId), schedule, resources, excursionPaid(order, state)),
+      const paid = excursionPaid(order, state);
+      return {...toConfirmedExcursionBooking(order, stays.get(order.stayId), schedule, resources, paid),
+        adultReduction: user!.role === 'admin' && !paid ? adultReductionForBill(order, schedule) || undefined : undefined,
         canMove: !excursionReassignmentError(order),
         pricing: excursionPricing(order),
         bill: user!.role === 'admin' ? excursionFolioBill(order) : undefined,
@@ -128,6 +130,31 @@ export async function PATCH(request: Request) {
     let input: any;
     try { input = await request.json(); } catch {
       return Response.json({error: 'Invalid excursion request.'}, {status: 400, headers});
+    }
+    if (input?.action === 'reduce-to-bill') {
+      if (user.role !== 'admin') return Response.json({error: 'Only Admin can reduce guest counts.'}, {status: 403, headers});
+      const {state, revision} = await loadStays();
+      const changed = () => Response.json({error: 'Bookings changed. Refresh and review the guests again.'}, {status: 409, headers});
+      if (!Number.isSafeInteger(input.revision) || revision !== input.revision || !input.id) return changed();
+      const order = state.orders?.find((o: any) => o.kind === 'excursion' && o.id === input.id);
+      if (!order || !isConfirmedExcursion(order) || excursionPaid(order, state) || !order.scheduleId || !order.date) return changed();
+      if (state.excursionChanges?.some((c: any) => c.bookingId === order.id && c.status === 'Pending')) {
+        return Response.json({error: 'Review the pending guest request first.'}, {status: 409, headers});
+      }
+      const key = 'excursion-schedule:' + order.date + ':' + order.scheduleId;
+      const row = await authDb().prepare('SELECT payload,revision FROM operation_records WHERE key=?').bind(key).first<any>();
+      if (!row || !Number.isSafeInteger(row.revision)) return changed();
+      const trip = JSON.parse(row.payload);
+      try {
+        reduceAdultsToBill(order, trip, input, user);
+      } catch {
+        return changed();
+      }
+      const saved = await saveStayAccess(state, revision, user.userId, null, [], [], [], {
+        rosterSchedule: {key, revision: row.revision}
+      });
+      if (!saved) return changed();
+      return Response.json({ok: true, revision: revision + 1, adults: order.adults, totalCents: order.cents}, {headers});
     }
     if(input?.action==='cancel-booking'){
       if(!hasPermission(user,'excursions_manager')&&!hasPermission(user,'edit_excursions'))return Response.json({error:'Excursion management access is required.'},{status:403,headers});
