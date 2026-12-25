@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
-import {applyExcursionBillingAdjustment as adjust, applyExcursionBillEdit as editBill, excursionPricing, excursionFolioBill} from '../lib/excursion-billing.ts';
+import {adultReductionForBill, reduceAdultsToBill, applyExcursionBillingAdjustment as adjust, applyExcursionBillEdit as editBill, excursionPricing, excursionFolioBill} from '../lib/excursion-billing.ts';
 
 const actor = {role: 'admin', userId: 'admin-test', username: 'test-admin'};
 const request = (extra = {}) => ({id: 'EXC-TEST', action: 'discount', discountPercent: 10,
@@ -27,10 +27,15 @@ const folioFor = new Function('excursionFolioBill', 'paidBillStatus', 'authDb', 
 
 // Execute the actual route with isolated auth/database dependencies; never contact live guest data.
 function routeHarness(options = {}) {
-  let persisted = fixture(), rev = 7, writes = 0, loads = 0;
+  let persisted = options.initial || fixture(), rev = 7, writes = 0, loads = 0;
   const dependencies = {
     authDb: () => ({prepare: () => ({bind: (...values) => ({
-      all: async () => ({results: []}),
+      all: async () => ({results: options.trip ? [{payload: JSON.stringify(options.trip)}] : []}),
+      first: async () => {
+        if (!options.trip) return null;
+        assert.equal(values[0], 'excursion-schedule:2026-09-20:day-trip');
+        return {payload: JSON.stringify(options.trip), revision: 11};
+      },
       run: async () => {writes++; if (options.conflict) return {meta: {changes: 0}};
         persisted = JSON.parse(values[0]); rev++; return {meta: {changes: 1}};}
     })})}),
@@ -38,6 +43,13 @@ function routeHarness(options = {}) {
     hasPermission: user => !!user && user.role !== 'guest',
     sameOrigin: req => req.headers.get('Origin') === new URL(req.url).origin,
     loadStays: async () => {loads++; return {state: structuredClone(persisted), revision: rev};}, stayKey: 'hotel-stays-v1',
+    adultReductionForBill, reduceAdultsToBill,
+    saveStayAccess: async (state, revision, userId, plan, revoke, docs, removed, guards) => {
+      assert.equal(userId, actor.userId);
+      assert.deepEqual(guards.rosterSchedule, {key: 'excursion-schedule:2026-09-20:day-trip', revision: 11});
+      if (options.conflict || revision !== rev) return false;
+      persisted = structuredClone(state); writes++; rev++; return true;
+    },
     excursionPaid, excursionResources: () => ({crew: [], vessels: []}),
     isConfirmedExcursion: order => order.approvalStatus === 'Approved' && order.status !== 'Cancelled',
     toConfirmedExcursionBooking: order => ({id: order.id, date: '', time: '', totalCents: order.cents}),
@@ -259,4 +271,88 @@ test('flat discount and free actions continue to work after a custom excursion b
   adjust(state,request({action:'free'}),actor);
   assert.equal(order.cents,0);
   assert.equal(excursionPricing(order).complimentary,true);
+});
+
+const trip = {id: 'day-trip', date: '2026-09-20', time: '08:00', status: 'Open', tripStatus: 'Excursion scheduled'};
+function adultGroup() {
+  const state = fixture(true), order = state.orders[0];
+  const names = Array.from({length: 6}, (_, i) => 'Test passenger ' + (i + 1));
+  Object.assign(order, {
+    quantity: 6, adults: 6, children: 0, infants: 0, guestNames: names, guestCategories: names.map(() => 'adult'),
+    excursionGuestRoster: names.map((name, i) => ({name, id: order.id + ':' + (i + 1), slot: i + 1, ageCategory: 'adult', boarded: false})),
+    footSizes: [31, 32, 33, 34, 35, 36], guestAges: [20, 21, 22, 23, 24, 25],
+    date: trip.date, time: trip.time, scheduleId: trip.id, unitPriceCents: 2500, baseQuotedCents: 15000,
+    publicQuotedCents: 15000, quotedCents: 12000, cents: 12000, agentDiscountPercent: 20, agentId: 'sample-agent'
+  });
+  editBill(state, {id: order.id, revision: 0, items: [[order.name, 4, 80, 0]], date: trip.date, status: 'Posted'}, actor);
+  return state;
+}
+const reductionRequest = () => ({action: 'reduce-to-bill', revision: 7, ...adultReductionForBill(adultGroup().orders[0], trip)});
+
+test('explicitly reducing the roster keeps the approved group total, passenger identities, agent and trip', async () => {
+  const initial = adultGroup(), before = structuredClone(initial.orders[0]);
+  initial.orders.push({...fixture().orders[0], id: 'other-order'});
+  const h = routeHarness({initial, trip});
+  const preview = (await (await h.GET()).json()).bookings.find(b => b.id === before.id).adultReduction;
+  assert.equal(preview.from, 6); assert.equal(preview.to, 4);
+  assert.equal(h.writes, 0);
+  const input = {action: 'reduce-to-bill', revision: 7, ...preview};
+  assert.equal((await h.PATCH(http(input))).status, 200);
+  const order = h.state.orders[0];
+  assert.deepEqual([order.quantity, order.adults, order.children, order.infants], [4, 4, 0, 0]);
+  for (const key of ['excursionGuestRoster', 'guestNames', 'footSizes', 'guestCategories', 'guestAges']) {
+    assert.deepEqual(order[key], before[key].slice(0, 4));
+    assert.deepEqual(order.guestCountHistory[0].removed[key], before[key].slice(4));
+  }
+  for (const key of ['billingItems', 'billingStatus', 'billingAdjustment', 'billingDate', 'status', 'approvalStatus',
+                     'agentId', 'agentDiscountPercent', 'schedule', 'scheduleId', 'date', 'time', 'excursionPayments']) {
+    assert.deepEqual(order[key], before[key]);
+  }
+  assert.equal(order.quotedCents, 8000); assert.equal(order.publicQuotedCents, 10000);
+  assert.equal(order.cents, 8000); assert.equal(excursionPaid(order, h.state), false);
+  assert.equal(order.billingHistory.at(-1).action, 'guest-reduction');
+  assert.deepEqual(h.state.orders[1], initial.orders[1]);
+  assert.equal((await h.PATCH(http(input))).status, 409);
+  assert.equal((await h.PATCH(http({...input, revision: 8}))).status, 409);
+  assert.equal(h.writes, 1);
+});
+
+test('only same-origin admin can preview and submit a guest reduction', async () => {
+  const input = reductionRequest();
+  const staff = routeHarness({initial: adultGroup(), trip, user: {...actor, role: 'staff'}});
+  assert.equal((await (await staff.GET()).json()).bookings[0].adultReduction, undefined);
+  assert.equal((await staff.PATCH(http(input))).status, 403);
+  const h = routeHarness({initial: adultGroup(), trip});
+  assert.equal((await h.PATCH(http(input, 'https://other.test'))).status, 403);
+  assert.equal(h.writes + staff.writes, 0);
+});
+
+test('stale previews, invalid seat counts, stale trips and concurrent saves cannot change the roster', async () => {
+  for (const change of [{revision: 5}, {billRevision: 0}, {from: 8}, {to: 0}, {to: 2}, {to: 7},
+                        {totalCents: 1}, {date: '2026-09-19'}, {scheduleId: 'other'}, {time: '09:00'}]) {
+    const h = routeHarness({initial: adultGroup(), trip});
+    assert.equal((await h.PATCH(http({...reductionRequest(), ...change}))).status, 409);
+    assert.equal(h.writes, 0);
+  }
+  for (const options of [{conflict: true}, {trip: null}, {trip: {...trip, status: 'Cancelled'}},
+                         {trip: {...trip, date: '2026-09-21'}}, {trip: {...trip, tripStatus: 'Guests boarded & Departed'}}]) {
+    const h = routeHarness({initial: adultGroup(), trip, ...options});
+    assert.equal((await h.PATCH(http(reductionRequest()))).status, 409);
+    assert.equal(h.state.orders[0].quantity, 6);
+  }
+});
+
+test('reject mixed groups, boarded guests, partial payments, ambiguous bills and closed bookings', async () => {
+  for (const change of [{infants: 1}, {children: 1}, {adults: 5}, {status: 'Completed'}, {status: 'Cancelled'},
+    {approvalStatus: 'Pending'}, {attendanceReviewedAt: 'saved'}, {billingStatus: 'Paid'}, {privateBoatRequested: true},
+    {packageGroupId: 'group'}, {stayId: 'room'}, {excursionPayments: [{cents: 100}]}, {excursionPayments: [{cents: 8000}]},
+    {billingItems: [['Extra', 4, 80, 0]]}, {billingItems: [['Turtle Snorkeling', 4, 70, 0], ['Extra', 1, 10, 0]]},
+    {cents: 9000}, {excursionGuestRoster: []}, {guestCategories: ['child']},
+    {excursionGuestRoster: adultGroup().orders[0].excursionGuestRoster.map((p, i) => ({...p, boarded: i === 5}))}]) {
+    const initial = adultGroup();
+    Object.assign(initial.orders[0], change);
+    const h = routeHarness({initial, trip});
+    assert.equal((await h.PATCH(http(reductionRequest()))).status, 409);
+    assert.equal(h.writes, 0);
+  }
 });

@@ -190,3 +190,73 @@ export function applyExcursionBillingAdjustment(state: any, input: any, actor: E
   return {order, duplicate: false};
 }
 
+
+export type AdultReduction = {
+  id: string; scheduleId: string; date: string; time: string; from: number; to: number;
+  billRevision: number; totalCents: number;
+};
+
+/** A saved group charge can be reconciled only when each seat represents one adult. */
+export function adultReductionForBill(order: any, trip: any): AdultReduction | null {
+  const from = order.quantity;
+  if (!Number.isSafeInteger(from) || from < 2 || order.adults !== from || order.children || order.infants ||
+      order.stayId || order.packageGroupId || order.includedInStayPackage || order.privateBoatRequested ||
+      order.separateVessel || order.privateBoatSurchargeCents || order.serviceType === 'romantic-beach-dinner' ||
+      order.pricingUnit === 'couple' || order.agentCancelRequest || order.excursionPayments?.length ||
+      order.attendanceReviewedAt || order.boardedAt || order.departedAt || order.completedAt ||
+      !['Scheduled', 'Confirmed', 'Scheduled and informed'].includes(order.status)) return null;
+  if (!trip || !order.scheduleId || trip.id !== order.scheduleId || trip.date !== order.date ||
+      trip.status !== 'Open' || (trip.tripStatus && trip.tripStatus !== 'Excursion scheduled') ||
+      trip.departedAt || trip.completedAt) return null;
+  const roster = order.excursionGuestRoster;
+  if (!Array.isArray(roster) || roster.length !== from ||
+      roster.some((person: any, i: number) => !person || person.slot !== i + 1 ||
+        person.id !== order.id + ':' + (i + 1) || person.boarded || person.boardedAt ||
+        (person.ageCategory && person.ageCategory !== 'adult')) ||
+      (order.guestCategories != null && (!Array.isArray(order.guestCategories) ||
+        order.guestCategories.some((category: string) => category && category !== 'adult')))) return null;
+  const items = order.billingItems;
+  if (!validBillingItems(items) || items.length !== 1 || items[0][0].trim() !== order.name ||
+      items[0][1] >= from || !Number.isSafeInteger(order.cents) || order.cents <= 0 ||
+      billingItemsTotalCents(items) !== order.cents ||
+      !['Posted', 'Pending', 'Unpaid'].includes(order.billingStatus || 'Posted')) return null;
+  return {id: order.id, scheduleId: trip.id, date: trip.date, time: trip.time, from, to: items[0][1],
+    billRevision: Number(order.billingRevision) || 0, totalCents: order.cents};
+}
+
+export function reduceAdultsToBill(order: any, trip: any, input: any, actor: ExcursionBillingActor) {
+  if (actor.role !== 'admin') throw Error('Only Admin can reduce excursion guest counts.');
+  const preview = adultReductionForBill(order, trip);
+  if (!preview || !Object.entries(preview).every(([key, value]) => input[key] === value)) {
+    throw Error('The booking, bill or boarding list changed. Refresh and review the guests again.');
+  }
+  const {from, to, totalCents, billRevision} = preview;
+  const at = new Date().toISOString(), by = actor.username, requestId = crypto.randomUUID();
+  const removed: Record<string, unknown[]> = {};
+  for (const key of ['guestNames', 'guestCategories', 'footSizes', 'guestAges', 'excursionGuestRoster']) {
+    if (!Array.isArray(order[key])) continue;
+    removed[key] = order[key].slice(to);
+    order[key] = order[key].slice(0, to);
+  }
+  order.guestCountHistory = [...(order.guestCountHistory || []), {
+    ...preview, requestId, at, by, userId: actor.userId, removed,
+    quotedCents: order.quotedCents, baseQuotedCents: order.baseQuotedCents, publicQuotedCents: order.publicQuotedCents
+  }];
+  order.quantity = order.adults = to;
+  // The saved net charge is authoritative. Only scale a known per-person list quote.
+  order.quotedCents = totalCents;
+  if (Number.isSafeInteger(order.unitPriceCents) && order.unitPriceCents > 0) {
+    for (const key of ['baseQuotedCents', 'publicQuotedCents']) {
+      if (order[key] === order.unitPriceCents * from) order[key] = order.unitPriceCents * to;
+    }
+  }
+  order.billingRevision = billRevision + 1;
+  order.updatedAt = at;
+  order.updatedBy = by;
+  order.billingHistory = [...(order.billingHistory || []), {
+    requestId, at, by, userId: actor.userId, action: 'guest-reduction',
+    reason: 'Reduced from ' + from + ' to ' + to + ' adults to match the saved bill.',
+    previousCents: totalCents, totalCents
+  }];
+  return preview;
+}

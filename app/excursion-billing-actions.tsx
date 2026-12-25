@@ -2,7 +2,7 @@
 
 import {useEffect, useId, useRef, useState} from 'react';
 import type {FormEvent} from 'react';
-import type {ExcursionPricing} from '../lib/excursion-billing';
+import type {AdultReduction, ExcursionPricing} from '../lib/excursion-billing';
 import BillPaidButton from './bill-paid-button';
 import './excursion-billing-actions.css';
 
@@ -13,6 +13,7 @@ type ExcursionBill = {
 };
 type Props = {
   booking: {id: string; guest: string; excursion: string; totalCents: number; paymentStatus?:string;
+    adultReduction?: AdultReduction; people?: {slot: number; name: string}[];
     pricing?: ExcursionPricing; billingHistory?: any[]; bill?:ExcursionBill};
   canAdjust: boolean; revision: number; onUpdated: () => Promise<void>;
 };
@@ -26,13 +27,19 @@ export default function ExcursionBillingActions({booking, canAdjust, revision, o
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [conflict, setConflict] = useState(false);
   const [billEdit,setBillEdit]=useState<any|null>(null),[billBusy,setBillBusy]=useState(false),[billError,setBillError]=useState('');
+  const [review, setReview] = useState<(AdultReduction & {revision: number}) | null>(null);
+  const reviewDialog = useRef<HTMLDialogElement>(null), reviewTitleId = useId();
+  const reduction = canAdjust ? booking.adultReduction : undefined;
+  const stale = review && (!reduction || review.revision !== revision ||
+    Object.entries(reduction).some(([key, value]) => review[key as keyof AdultReduction] !== value));
   const [deleteBusy,setDeleteBusy]=useState(false);
   const dialog = useRef<HTMLDialogElement>(null),editDialog=useRef<HTMLDialogElement>(null), saving = useRef(false);
   const titleId = useId(),editTitleId=useId();
 
+  useEffect(() => {if (review && !reviewDialog.current?.open) reviewDialog.current?.showModal();}, [review]);
   useEffect(() => {if (action && dialog.current && !dialog.current.open) dialog.current.showModal();}, [action]);
   useEffect(() => {if (billEdit && editDialog.current && !editDialog.current.open) editDialog.current.showModal();}, [billEdit]);
-  useEffect(() => {if (!canAdjust) {dialog.current?.close();editDialog.current?.close(); setAction(null);setBillEdit(null);}}, [canAdjust]);
+  useEffect(() => {if (!canAdjust) {dialog.current?.close();editDialog.current?.close(); setAction(null);setBillEdit(null);setReview(null);}}, [canAdjust]);
 
   function open(next: Action) {
     setSnapshot({revision, originalCents: p.originalCents, totalCents: p.totalCents, requestId: crypto.randomUUID()});
@@ -85,6 +92,30 @@ export default function ExcursionBillingActions({booking, canAdjust, revision, o
     } finally {saving.current = false; setBusy(false);}
   }
 
+  async function confirmReduction() {
+    if (!canAdjust || !review || stale || saving.current || conflict) return;
+    saving.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/excursion-bookings', {method: 'PATCH',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...review, action: 'reduce-to-bill'})});
+      const result = await response.json() as {error?: string};
+      if (!response.ok) throw Error(result.error || 'Could not verify the change. Refresh bookings.');
+      setReview(null);
+      setNotice('Guest count updated. The trip and unpaid bill are unchanged.');
+      await onUpdated();
+      window.dispatchEvent(new Event('services-updated'));
+      window.dispatchEvent(new Event('nirili:auto-refresh'));
+    } catch (cause) {
+      setConflict(true);
+      setError(cause instanceof Error ? cause.message : 'Refresh bookings to check the guest count.');
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
   async function deleteBooking(){
     if(!canAdjust||busy||billBusy||deleteBusy)return;
     const ok=window.confirm(
@@ -133,6 +164,34 @@ export default function ExcursionBillingActions({booking, canAdjust, revision, o
       <span>{p.complimentary ? 'Complimentary / Free' : p.discountPercent>0 ? `Discount ${p.discountPercent}%` : 'Bill adjusted'} <b>−{money(p.discountCents)}</b></span>
       <span>Total <b>{money(p.totalCents)}</b></span>
     </div>}
+    {reduction && <div className="excursion-price-summary">
+      <span>Booked <b>{reduction.from} adults</b></span>
+      <span>Billed <b>{reduction.to} {reduction.to === 1 ? 'adult' : 'adults'}</b></span>
+      <button type="button" className="excursion-secondary-btn" disabled={busy || billBusy || deleteBusy}
+        onClick={() => {setNotice(''); setError(''); setConflict(false); setReview({...reduction, revision});}}>
+        Reduce to {reduction.to} {reduction.to === 1 ? 'adult' : 'adults'}
+      </button>
+    </div>}
+    {review && canAdjust && <dialog ref={reviewDialog} className="excursion-price-dialog" aria-labelledby={reviewTitleId}
+      onCancel={event => {event.preventDefault(); if (!saving.current) setReview(null);}}>
+      <form onSubmit={event => event.preventDefault()}>
+        <h3 id={reviewTitleId}>Review guest reduction</h3>
+        <p>{booking.guest} · {booking.excursion}<small>{review.id} · {review.date} · {review.time}</small></p>
+        {stale ? <p role="alert">Bookings changed. Close this window and refresh before continuing.</p> : <>
+          <p>Reduce this booking from {review.from} to {review.to} {review.to === 1 ? 'adult' : 'adults'}. Remove only the following seats.</p>
+          <div className="excursion-price-help">{booking.people?.slice(review.to).map(person =>
+            <p key={person.slot}>Seat {person.slot} · {person.name || 'Name not recorded'}</p>)}</div>
+          <p>The trip stays confirmed. The group total stays <b>{money(review.totalCents)} USD unpaid</b>.</p>
+        </>}
+        {error && <p className="excursion-booking-error" role="alert">{error}</p>}
+        <footer>
+          <button type="button" autoFocus className="excursion-secondary-btn" disabled={busy} onClick={() => setReview(null)}>Go back</button>
+          <button type="button" className="excursion-secondary-btn excursion-price-confirm"
+            disabled={busy || !!stale || conflict || booking.people?.length !== review.from}
+            onClick={() => void confirmReduction()}>{busy ? 'Saving…' : 'Confirm guest reduction'}</button>
+        </footer>
+      </form>
+    </dialog>}
     {canAdjust && <div className="excursion-price-buttons">
       <button type="button" className="excursion-secondary-btn" disabled={busy||billBusy||deleteBusy} onClick={openBill}>Edit Bill</button>
       <button type="button" className="excursion-secondary-btn" disabled={busy || billBusy || deleteBusy || p.complimentary} onClick={() => open('free')}>Make Free</button>
@@ -145,7 +204,7 @@ export default function ExcursionBillingActions({booking, canAdjust, revision, o
     {canAdjust && !!booking.billingHistory?.length && <details className="excursion-price-history">
       <summary>Billing adjustment history</summary>
       <div>{[...booking.billingHistory].reverse().map((entry:any,index:number) => <p key={entry.requestId||entry.at||index}>
-        <b>{entry.action === 'edit' ? 'Bill edited' : entry.action === 'free' ? 'Made free' : entry.action === 'restore' ? 'Original price restored' : `${entry.discountPercent}% discount`}</b>
+        <b>{entry.action === 'guest-reduction' ? 'Guest count reduced' : entry.action === 'edit' ? 'Bill edited' : entry.action === 'free' ? 'Made free' : entry.action === 'restore' ? 'Original price restored' : `${entry.discountPercent}% discount`}</b>
         <span>{money(Number(entry.previousCents)||0)} → {money(Number(entry.totalCents)||0)} · {entry.by}</span>
         <small>{entry.at?new Date(entry.at).toLocaleString('en-GB', {timeZone: 'Indian/Maldives',hour12:false}):'Time not recorded'} · Maldives time{entry.reason ? ' · ' + entry.reason : ''}</small>
       </p>)}</div>
@@ -198,7 +257,7 @@ export default function ExcursionBillingActions({booking, canAdjust, revision, o
         <dl className="excursion-price-preview">
           <div><dt>Updated bill total</dt><dd>{money(billTotal(billEdit.items))}</dd></div>
         </dl>
-        <p className="excursion-price-help">Quantity is shown on the bill only. The excursion booking guest count and trip assignment are not changed here. Saving updates the guest folio, excursion booking, Admin views, and Supabase mirror.</p>
+        <p className="excursion-price-help">Changing the bill quantity leaves the guest list and trip unchanged. For eligible unpaid adult bookings, save the lower quantity, then review the guest reduction on the booking.</p>
         {billError&&<p className="excursion-booking-error" role="alert">{billError}</p>}
         <footer><button type="button" className="excursion-secondary-btn" disabled={billBusy} onClick={closeBill}>Cancel</button>
           <button type="submit" className="excursion-secondary-btn excursion-price-confirm" disabled={billBusy||!billEdit.items.length}>{billBusy?'Saving…':'Save Bill Changes'}</button></footer>
