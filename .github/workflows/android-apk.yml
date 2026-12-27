@@ -62,3 +62,40 @@ jobs:
           name: management-unsigned
           path: mobile/android/out/
           if-no-files-found: error
+      - name: Install Android 15 emulator
+        run: |
+          sudo chown "$(id -un)" /dev/kvm
+          sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n staff -k "system-images;android-35;google_apis;x86_64" -f
+      - name: Verify fresh launch and blank login guard on Android 15
+        timeout-minutes: 8
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd staff -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/avd.log 2>&1 &
+          adb wait-for-device
+          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done
+          adb shell input keyevent 82
+          keytool -genkeypair -keystore /tmp/ci.jks -alias smoke -keyalg RSA -dname CN=Smoke -storepass temporary -validity 2
+          apksigner sign --ks /tmp/ci.jks --ks-pass pass:temporary --out /tmp/smoke.apk mobile/android/out/app-release-unsigned.apk
+          adb install /tmp/smoke.apk
+          adb shell am start -W -n "$NIRILI_ANDROID_APPLICATION_ID/com.nirilivilla.management.MainActivity"
+          sleep 6
+          adb shell uiautomator dump /sdcard/window.xml
+          adb pull /sdcard/window.xml /tmp/window.xml
+          python3 - <<'PY'
+          import re,subprocess,xml.etree.ElementTree as ET
+          items={n.get('text'):n for n in ET.parse('/tmp/window.xml').iter('node')}
+          assert 'Staff sign in' in items and 'Sign in' in items, list(items)
+          assert any(n.get('password')=='true' for n in ET.parse('/tmp/window.xml').iter('node'))
+          a,b,c,d=map(int,re.findall(r'\d+',items['Sign in'].get('bounds')))
+          subprocess.check_call(['adb','shell','input','tap',str((a+c)//2),str((b+d)//2)])
+          PY
+          sleep 4
+          adb shell uiautomator dump /sdcard/window.xml
+          adb shell cat /sdcard/window.xml | grep 'Staff sign in' > /dev/null
+          adb shell am force-stop "$NIRILI_ANDROID_APPLICATION_ID"
+          adb shell am start -W -n "$NIRILI_ANDROID_APPLICATION_ID/com.nirilivilla.management.MainActivity"
+          sleep 3
+          adb shell uiautomator dump /sdcard/window.xml
+          adb shell cat /sdcard/window.xml | grep -q 'Staff sign in'
+          adb emu kill
