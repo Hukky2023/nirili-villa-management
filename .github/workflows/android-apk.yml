@@ -67,18 +67,27 @@ jobs:
           sudo chown "$(id -un)" /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          mkdir -p "$HOME/.android/avd"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | avdmanager create avd -n staff -k "system-images;android-35;google_apis;x86_64" -f
+          ini=$(find "$HOME" -name staff.ini -print -quit)
+          test -n "$ini"
+          if [ "$ini" != "$ANDROID_AVD_HOME/staff.ini" ]; then cp "$ini" "$ANDROID_AVD_HOME/staff.ini"; fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds
       - name: Verify fresh launch and blank login guard on Android 15
         timeout-minutes: 8
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.0:$PATH"
           "$ANDROID_HOME/emulator/emulator" -avd staff -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/avd.log 2>&1 &
-          timeout 120 adb wait-for-device || { tail /tmp/avd.log; exit 1; }
+          timeout 60 adb wait-for-device || { tail /tmp/avd.log; exit 1; }
           until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done
           adb shell input keyevent 82
+          adb shell wm dismiss-keyguard
           keytool -genkeypair -keystore /tmp/ci.jks -alias smoke -keyalg RSA -dname CN=Smoke -storepass temporary -validity 2
           apksigner sign --ks /tmp/ci.jks --ks-pass pass:temporary --out /tmp/smoke.apk mobile/android/out/app-release-unsigned.apk
           adb install /tmp/smoke.apk
+          trap 'adb logcat -d -b crash | tail -60' ERR
           adb shell am start -W -n "$NIRILI_ANDROID_APPLICATION_ID/com.nirilivilla.management.MainActivity"
           sleep 6
           adb shell uiautomator dump /sdcard/window.xml
@@ -99,4 +108,4 @@ jobs:
           sleep 3
           adb shell uiautomator dump /sdcard/window.xml
           adb shell cat /sdcard/window.xml | grep -q 'Staff sign in'
-          adb emu kill
+          adb emu kill || true
