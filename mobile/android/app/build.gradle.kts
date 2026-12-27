@@ -15,8 +15,8 @@ android {
         applicationId = firebaseApplicationId
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "3.0.0"
+        versionCode = 32
+        versionName = "3.0.1"
 
         buildConfigField(
             "String",
@@ -53,6 +53,7 @@ android {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")

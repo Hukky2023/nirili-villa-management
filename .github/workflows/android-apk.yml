@@ -62,6 +62,34 @@ jobs:
           name: management-unsigned
           path: mobile/android/out/
           if-no-files-found: error
+      - name: Build separate emulator fixture with isolated session responses
+        working-directory: mobile/android
+        run: |
+          src=app/src/main/java/com/nirilivilla/management
+          sed -i 's/private val client=OkHttpClient.Builder()/private val client=OkHttpClient.Builder().addInterceptor { chain -> mockSession(chain.request()) }/' "$src/StaffApi.kt"
+          sed -i 's/if(api.admin)push()/if(api.admin)Unit/' "$src/MainActivity.kt"
+          cat > "$src/Mock.kt" <<'EOF'
+          package com.nirilivilla.management
+          import okhttp3.*
+          import okhttp3.ResponseBody.Companion.toResponseBody
+          fun mockSession(r:Request):Response{
+              val tab="1234567890abcdef1234567890abcdef"
+              val cookie="nirili_session_"+tab+"=fixture"
+              val response=Response.Builder().request(r).protocol(Protocol.HTTP_1_1).message("Fixture")
+              val valid=r.header("Cookie")==cookie && r.url.queryParameter("tab")==tab
+              val data=when(r.url.encodedPath){
+                  "/api/auth/login"->{
+                      response.header("Set-Cookie",cookie+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000")
+                      json("redirect" to "/?portal=admin&tab="+tab)
+                  }
+                  "/api/auth/status"->json("signedIn" to valid)
+                  "/api/dashboard"->if(valid)json("occupancy" to json("occupied" to 4,"total" to 14),"stats" to json("checkIns" to 2,"checkOuts" to 1)) else json("error" to "No session")
+                  else->json("error" to "Unexpected route")
+              }
+              return response.code(if(data.has("error"))403 else 200).body(data.toString().toResponseBody()).build()
+          }
+          EOF
+          gradle --no-daemon :app:assembleDebug
       - name: Install Android 15 emulator
         run: |
           sudo chown "$(id -un)" /dev/kvm
@@ -95,17 +123,60 @@ jobs:
           python3 - <<'PY'
           import re,subprocess,xml.etree.ElementTree as ET
           items={n.get('text'):n for n in ET.parse('/tmp/window.xml').iter('node')}
-          assert 'Staff sign in' in items and 'Sign in' in items, list(items)
+          assert 'Admin & staff sign in' in items and 'Sign in' in items, list(items)
           assert any(n.get('password')=='true' for n in ET.parse('/tmp/window.xml').iter('node'))
           a,b,c,d=map(int,re.findall(r'\d+',items['Sign in'].get('bounds')))
           subprocess.check_call(['adb','shell','input','tap',str((a+c)//2),str((b+d)//2)])
           PY
           sleep 4
           adb shell uiautomator dump /sdcard/window.xml
-          adb shell cat /sdcard/window.xml | grep 'Staff sign in' > /dev/null
+          adb shell cat /sdcard/window.xml | grep 'staff sign in' > /dev/null
           adb shell am force-stop "$NIRILI_ANDROID_APPLICATION_ID"
           adb shell am start -W -n "$NIRILI_ANDROID_APPLICATION_ID/com.nirilivilla.management.MainActivity"
           sleep 3
           adb shell uiautomator dump /sdcard/window.xml
-          adb shell cat /sdcard/window.xml | grep -q 'Staff sign in'
+          adb shell cat /sdcard/window.xml | grep -q 'staff sign in'
+          adb uninstall "$NIRILI_ANDROID_APPLICATION_ID"
+          adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          import re,subprocess,time,os,xml.etree.ElementTree as ET
+          pkg=os.environ['NIRILI_ANDROID_APPLICATION_ID']
+          def shell(*args):
+              return subprocess.check_output(['adb','shell',*args],timeout=30)
+          def launch():
+              shell('am','start','-W','-n',pkg+'/com.nirilivilla.management.MainActivity')
+              time.sleep(5)
+          def screen():
+              shell('uiautomator','dump','/sdcard/ui.xml')
+              return list(ET.fromstring(shell('cat','/sdcard/ui.xml')).iter('node'))
+          def find(text):
+              return next(n for n in screen() if n.get('text')==text)
+          def tap(n):
+              a,b,c,d=map(int,re.findall(r'\d+',n.get('bounds')))
+              shell('input','tap',str((a+c)//2),str((b+d)//2))
+              time.sleep(.6)
+          launch()
+          tap(find('Sign in'))
+          find('Enter your username and password.')
+          fields=[n for n in screen() if n.get('class')=='android.widget.EditText']
+          tap(fields[0])
+          shell('input','text','sampleadmin')
+          shell('input','keyevent','4')
+          time.sleep(1)
+          tap(next(n for n in screen() if n.get('password')=='true'))
+          shell('input','text','Demo1234')
+          shell('input','keyevent','4')
+          time.sleep(1)
+          tap(find('Show password'))
+          find('Demo1234')
+          tap(find('Show password'))
+          assert all(n.get('text')!='Demo1234' for n in screen())
+          tap(find('Sign in'))
+          time.sleep(4)
+          find('4 of 14 rooms occupied')
+          shell('am','force-stop',pkg)
+          launch()
+          find('4 of 14 rooms occupied')
+          print('Admin fixture, password visibility, cookie handoff and saved session passed')
+          PY
           adb emu kill || true

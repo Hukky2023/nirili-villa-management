@@ -64,7 +64,7 @@ class MainActivity: AppCompatActivity() {
         if(action!=null)box.setOnClickListener{action()}
     }
     private fun start(title:String,sub:Boolean=false){
-        generation++;browser?.let{it.stopLoading();it.destroy()};browser=null
+        mask=null;generation++;browser?.let{it.stopLoading();it.destroy()};browser=null
         screen=title
         page=LinearLayout(this).apply{orientation=1;setPadding(dp(13),dp(16),dp(13),dp(26))}
         val root=ScrollView(this).apply{setBackgroundColor(paper);addView(page)}
@@ -109,30 +109,90 @@ class MainActivity: AppCompatActivity() {
         if(signed && api.admin && screen=="Notifications")push()
     }
     override fun onDestroy(){generation++;browser?.destroy();io.shutdown();super.onDestroy()}
-    private fun resumeSession(){
+    private fun resumeSession(fresh:Boolean=false){
         signed=false
         if(api.route.isBlank()){login();return}
         start("Checking session…")
         task({api.call("auth/status").getBoolean("signedIn")},{label(error(it));button("Retry"){resumeSession()}}){
-            if(!it){api.forget();login();return@task}
+            if(!it){api.forget();login(if(fresh)"The server could not confirm your new session. Try web sign-in." else "Your session ended. Please sign in again.");return@task}
             signed=true
             if(api.admin)push()
             if(notice && api.admin){notice=false;open("Notifications")}else home()
         }
     }
-    private fun login(){
-        signed=false;start("Staff sign in")
+    private var mask:CheckBox?=null
+    override fun onPause(){
+        mask?.isChecked=false
+        super.onPause()
+    }
+    private fun login(message:String=""){
+        signed=false;start("Admin & staff sign in")
         label("Dhiffushi  ·  Maldives",15,muted)
         val name=field("Username or email")
+        name.setAutofillHints(View.AUTOFILL_HINT_USERNAME)
         val pass=field("Password",true)
+        pass.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+        pass.isSaveEnabled=false
+        pass.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        val show=CheckBox(this).apply{
+            text="Show password";setTextColor(navy);textSize=16f;minHeight=dp(48)
+            setOnCheckedChangeListener{_,visible->
+                val cursor=pass.selectionEnd.coerceIn(0,pass.length())
+                pass.transformationMethod=if(visible)null else android.text.method.PasswordTransformationMethod.getInstance()
+                pass.setSelection(cursor)
+            }
+        }
+        mask=show
+        add(show)
+        val feedback=label(message,15,Color.rgb(160,41,30))
+        feedback.accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        feedback.visibility=if(message.isEmpty())View.GONE else View.VISIBLE
+        fun warn(msg:String){feedback.text=msg;feedback.visibility=View.VISIBLE}
         lateinit var submit:Button
+        lateinit var web:Button
         submit=button("Sign in",primary=true){
             val user=name.text.toString().trim();val pw=pass.text.toString()
-            if(user.isEmpty()||pw.isEmpty()){toast("Enter your username and password.");return@button}
-            submit.isEnabled=false;submit.text="Signing in…"
-            task({api.login(user,pw)},{submit.isEnabled=true;submit.text="Sign in";toast(error(it))}){pass.text.clear();resumeSession()}
+            show.isChecked=false
+            if(user.isBlank()||pw.isEmpty()){warn("Enter your username and password.");return@button}
+            feedback.visibility=View.GONE
+            web.isEnabled=false;submit.isEnabled=false;submit.text="Signing in…"
+            task({api.login(user,pw)},{
+                web.isEnabled=true;submit.isEnabled=true;submit.text="Sign in"
+                warn(when(it){
+                    is ApiFailure->error(it)
+                    is java.net.UnknownHostException->"Cannot reach Nirili. Check your internet connection."
+                    is java.net.SocketTimeoutException->"Sign-in timed out. Please try again."
+                    is javax.net.ssl.SSLException->"Secure connection failed. Check the date and time on your phone."
+                    else->"Sign-in could not finish. Try web sign-in below."
+                })
+            }){pass.text.clear();resumeSession(true)}
         }
-        label("Use your existing Nirili staff account. Access follows your assigned role.",14,muted)
+        pass.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE && submit.isEnabled){submit.performClick();true}else false}
+        web=button("Web sign-in"){show.isChecked=false;pass.text.clear();webLogin()}
+        label("Use your Nirili account. Admin accounts open the admin dashboard automatically.",14,muted)
+    }
+    private fun webLogin(){
+        start("Web sign-in")
+        val layout=LinearLayout(this).apply{orientation=1}
+        setContentView(layout)
+        button("‹   Back to sign in",layout){login()}.layoutParams=LinearLayout.LayoutParams(-1,-2)
+        val w=WebView(this);browser=w
+        layout.addView(w,LinearLayout.LayoutParams(-1,0,1f))
+        w.settings.javaScriptEnabled=true
+        w.settings.domStorageEnabled=true
+        w.webViewClient=object:WebViewClient(){
+            var checking=false
+            override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=!trusted(r.url)
+            override fun onPageFinished(v:WebView,url:String){
+                val u=Uri.parse(url)
+                if(checking || !trusted(u) || u.path !in listOf("/","/restaurant","/restaurant/kitchen","/crew","/buggy-driver","/transport"))return
+                if(u.path=="/" && u.getQueryParameter("portal") !in listOf("admin","staff"))return
+                if(!u.getQueryParameter("tab").orEmpty().matches(Regex("[0-9a-f]{32}")))return
+                checking=true
+                task({api.acceptRoute(url.removePrefix(base))},{checking=false;toast(error(it))}){resumeSession(true)}
+            }
+        }
+        w.loadUrl(base+"/login?portal=direct")
     }
     private fun push(){
         val mgr=getSystemService(NotificationManager::class.java)
@@ -188,7 +248,7 @@ class MainActivity: AppCompatActivity() {
             return
         }
         task({api.call("dashboard")},{e->
-            if(e is ApiFailure && e.status==401){resumeSession();return@task}
+            if(e is ApiFailure && e.status==401){api.forget();login("The dashboard could not verify your session. Try web sign-in.");return@task}
             if(e !is ApiFailure || e.status!=403)label(error(e))
             modules(null)
         }){d->
