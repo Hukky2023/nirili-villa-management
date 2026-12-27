@@ -65,6 +65,7 @@ jobs:
       - name: Install Android 15 emulator
         run: |
           sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
           echo no | avdmanager create avd -n staff -k "system-images;android-35;google_apis;x86_64" -f
       - name: Verify fresh launch and blank login guard on Android 15
@@ -72,7 +73,7 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.0:$PATH"
           "$ANDROID_HOME/emulator/emulator" -avd staff -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/avd.log 2>&1 &
-          adb wait-for-device
+          timeout 120 adb wait-for-device || { tail /tmp/avd.log; exit 1; }
           until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done
           adb shell input keyevent 82
           keytool -genkeypair -keystore /tmp/ci.jks -alias smoke -keyalg RSA -dname CN=Smoke -storepass temporary -validity 2

@@ -213,6 +213,111 @@ class MainActivity: AppCompatActivity() {
         names.chunked(2).forEach{pair->val row=line();pair.forEach{name->button(name,row){open(name)}}}
         button("Full management portal",primary=true){portal()}
     }
+    private fun select(title:String,values:List<String>):Spinner{
+        label(title,14,muted)
+        return Spinner(this).apply{
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values)
+            minimumHeight=dp(48)
+            add(this)
+        }
+    }
+    private fun today()=java.time.LocalDate.now(java.time.ZoneId.of("Indian/Maldives"))
+    private fun date(title:String,initial:java.time.LocalDate):Button{
+        label(title,14,muted)
+        lateinit var b:Button
+        b=button(initial.toString()){
+            val current=java.time.LocalDate.parse(b.text.toString())
+            DatePickerDialog(this,{_,y,m,d->b.text=java.time.LocalDate.of(y,m+1,d).toString()},current.year,current.monthValue-1,current.dayOfMonth).show()
+        }
+        return b
+    }
+    private fun booking(d:JSONObject,save:(JSONObject,String)->Unit){
+        start("New direct booking",true)
+        label("Adult guests only. For children or transfer packages, use the full workspace.",14,muted)
+        val guest=field("Lead guest name")
+        val arrival=date("Check-in",today());val departure=date("Check-out",today().plusDays(1))
+        val rooms=d.rows("rooms").filter{it.s("status")!="Maintenance"}.map{it.s("number")}
+        val room=select("Room · availability checked on save",listOf("Select room")+rooms)
+        val count=select("Adults",listOf("1","2","3"))
+        val meal=select("Meal plan",listOf("Bed & Breakfast","Half Board","Full Board"))
+        val rate=field("Nightly room rate in USD")
+        rate.inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val id=java.util.UUID.randomUUID().toString()
+        button("Review booking",primary=true){
+            val name=guest.text.toString().trim()
+            val cents=parseCents(rate.text.toString())
+            val nights=java.time.LocalDate.parse(departure.text.toString()).toEpochDay()-java.time.LocalDate.parse(arrival.text.toString()).toEpochDay()
+            if(name.isBlank()||room.selectedItemPosition<1||nights !in 1L..365L||cents==null||cents>1000000){toast("Check the guest name, dates, room and nightly rate.");return@button}
+            val pax=count.selectedItemPosition+1
+            save(json("action" to "create","requestId" to id,"guest" to name,"room" to room.selectedItem.toString(),"checkIn" to arrival.text.toString(),"checkOut" to departure.text.toString(),"meal" to meal.selectedItem.toString(),"source" to "Direct","pax" to pax,"rateCents" to cents),
+                name+" · Room "+room.selectedItem+" · "+pax+" adults\n"+arrival.text+" to "+departure.text+"\n"+meal.selectedItem+" · "+nights+" nights\nRoom total USD "+money(nights*cents))
+        }
+    }
+    private fun payment(x:JSONObject,save:(JSONObject,String)->Unit){
+        start("Room payment",true)
+        val due=x.getJSONObject("folio").getLong("balanceCents")
+        val title=x.summary("guest","room","checkIn","checkOut")
+        card(title,"Outstanding USD "+money(due))
+        val amount=field("Amount received in USD")
+        amount.inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val method=select("Method",listOf("Cash","Card","Bank transfer"))
+        val ref=field("Receipt reference (optional)")
+        val requestId=java.util.UUID.randomUUID().toString()
+        button("Review payment",primary=true){
+            val cents=parseCents(amount.text.toString())
+            if(cents==null || cents !in 1L..due){toast("Enter an amount within the outstanding balance.");return@button}
+            save(json("action" to "payment","requestId" to requestId,"id" to x.s("id"),"method" to method.selectedItem.toString(),"cents" to cents,"reference" to ref.text.toString()),
+                "Record USD "+money(cents)+" already received by "+method.selectedItem+" for "+title+"?\nRemaining USD "+money(due-cents))
+        }
+    }
+    private fun order(d:JSONObject,save:(JSONObject,String)->Unit){
+        start("New order",true)
+        val table=select("Table",listOf("Select table")+(1..20).map{"Table "+it})
+        val rooms=d.rows("rooms")
+        val stay=select("Guest",listOf("Walk-in")+rooms.map{it.summary("room","guest","meal")})
+        val customer=field("Walk-in name (optional)")
+        val notes=field("Kitchen notes")
+        val cart=mutableMapOf<JSONObject,Int>()
+        val total=label("Loading menu…")
+        val token=java.util.UUID.randomUUID().toString()
+        task({api.call("menu")},{total.text=error(it)}){menu->
+            val items=menu.rows("items").filter{it.has("cents") && it.has("id") && it.optBoolean("active",true)}
+            val search=field("Find menu item")
+            val list=LinearLayout(this).apply{orientation=1}
+            fun update(){total.text=cart.values.sum().toString()+" items   ·   USD "+money(cart.entries.sumOf{it.key.optLong("cents")*it.value})+" before meal plan"}
+            update()
+            button("Review order",primary=true){
+                if(table.selectedItemPosition<1||cart.isEmpty()){toast("Select a table and add an item.");return@button}
+                val s=rooms.getOrNull(stay.selectedItemPosition-1)
+                val lines=org.json.JSONArray()
+                var cents=0L
+                val review=cart.entries.joinToString("\n"){(x,q)->
+                    val included=covered(s?.s("meal").orEmpty(),x.optBoolean("fullBoard"),s?.optBoolean("freeOrderAvailable")==true)
+                    val cost=if(included)0L else q*x.getLong("cents")
+                    cents+=cost
+                    lines.put(json("id" to x.s("id"),"quantity" to q,"cents" to x.getLong("cents"),"included" to included))
+                    q.toString()+" × "+x.s("name")+" · "+if(included)"Included" else money(cost)
+                }
+                save(json("action" to "create","items" to lines,"token" to token,"table" to table.selectedItem.toString(),"customer" to customer.text.toString(),"notes" to notes.text.toString(),"stayId" to s?.s("id").orEmpty()),
+                    "Send to cashier?\n"+table.selectedItem+" · "+stay.selectedItem+"\n"+review+"\nTotal USD "+money(cents))
+            }
+            add(list)
+            fun render(){
+                list.removeAllViews()
+                items.filter{it.summary("name","category").contains(search.text.toString(),true)}.forEach{x->
+                    card(x.s("name")+"  × "+(cart[x]?:0),x.s("category")+"  ·  USD "+money(x.optLong("cents"))+"   /   Set quantity",list){
+                        val qty=NumberPicker(this).apply{minValue=0;maxValue=100;value=cart[x]?:0;wrapSelectorWheel=false}
+                        AlertDialog.Builder(this).setTitle(x.s("name")).setView(qty).setNegativeButton("Cancel",null).setPositiveButton("Set"){_,_->
+                            qty.clearFocus()
+                            if(qty.value==0)cart.remove(x) else cart[x]=qty.value
+                            update();render()
+                        }.show()
+                    }
+                }
+            }
+            search.doAfterTextChanged{render()};render()
+        }
+    }
     private fun open(name:String){
         start(name,true)
         val buttons=line()
@@ -247,6 +352,8 @@ class MainActivity: AppCompatActivity() {
                 start("Saving…")
                 task({api.call(path,body.put("revision",rev),if(name=="Pickups" || name=="Excursions")"PATCH" else "POST")},{toast(error(it));open(name)}){toast("Saved");open(name)}
             }
+            if(name=="Bookings")button("New direct booking",primary=true){booking(d,::change)}
+            if(name=="Restaurant" && !d.optBoolean("kitchenOnly"))button("New order",primary=true){order(d,::change)}
             val entries=mutableListOf<Triple<String,String,(() -> Unit)?>>()
             fun row(t:String,detail:String,action:(()->Unit)?=null){entries.add(Triple(t.ifBlank{"Details"},detail,action))}
             when(name){
@@ -269,6 +376,7 @@ class MainActivity: AppCompatActivity() {
                         val info=x.summary("checkIn","checkOut","status","meal")
                         val title="Room "+x.s("room")+"  ·  "+x.s("guest")
                         if(name=="Guests")row(title,info+"\n"+x.summary("whatsapp","email")+"\n"+x.rows("guests").joinToString(", "){it.s("name")})
+                        else if((x.optJSONObject("folio")?.optLong("balanceCents")?:0L)>0L && x.s("status")!="Cancelled")row(title,info+"\nUSD "+money(x.getJSONObject("folio").optLong("balanceCents"))+" due · Record payment ›"){payment(x,::change)}
                         else if(x.s("status")=="In House")row(title,info+"\nCheck out ›"){change(json("action" to "checkout","id" to x.s("id")),"Check out "+title+"? This ends guest access and marks the room for cleaning.")}
                         else row(title,info)
                     }
@@ -286,7 +394,7 @@ class MainActivity: AppCompatActivity() {
                     val title=x.summary("customer","guest","table","room","kitchen")
                     val items=x.summary("quantity","name")+x.rows("items").joinToString("\n"){it.summary("qty","quantity","name","title")}+"\n"+x.summary("notes","paymentStatus")
                     val next=nextStage(x.s("kitchen"))
-                    if(next==null)row(title,items) else row(title,items+"\nMark "+next+" ›"){
+                    if(x.s("kitchen")=="Awaiting cashier" && d.optBoolean("canPay"))row(title,items+"\nSend to kitchen ›"){change(json("action" to (if(kind=="orders")"sendkitchen" else "sendguestkitchen"),"id" to x.s("id")),"Send "+title+" to the kitchen?")} else if(next==null)row(title,items) else row(title,items+"\nMark "+next+" ›"){
                         change(json("action" to (if(kind=="orders")"kitchen" else "guestkitchen"),"id" to x.s("id"),"status" to next),"Move "+title+" to "+next+"?")
                     }
                 }}

@@ -12,3 +12,8 @@ fun nextPickup(status:String):String?=when(status){
     "On trip"->"complete"
     else->null
 }
+fun parseCents(text:String):Long?{
+    if(!Regex("[0-9]{1,8}([.][0-9]{1,2})?").matches(text))return null
+    return text.toBigDecimal().movePointRight(2).longValueExact()
+}
+fun covered(meal:String,eligible:Boolean,remaining:Boolean)=eligible && remaining && meal in listOf("Half Board","Full Board")
