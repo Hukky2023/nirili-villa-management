@@ -1,461 +1,360 @@
 package com.nirilivilla.management
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.NotificationChannel
-import android.app.NotificationManager
+import androidx.core.widget.doAfterTextChanged
+import android.app.*
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.provider.Settings
-import android.util.Log
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.result.contract.ActivityResultContracts
+import android.os.*
+import android.text.*
+import android.view.*
+import android.webkit.*
+import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.*
 import com.google.firebase.messaging.FirebaseMessaging
+import org.json.JSONObject
+import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity() {
-
-    private lateinit var webView: WebView
-
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            Log.i(TAG, "Notification permission granted=$granted")
-            if (granted) {
-                refreshFcmToken()
-            } else {
-                dispatchNativePushStatus("blocked", currentPushToken())
-            }
+class MainActivity: AppCompatActivity() {
+    private lateinit var api:StaffApi
+    private lateinit var page:LinearLayout
+    private val io=Executors.newSingleThreadExecutor()
+    private var generation=0
+    private var browser:WebView?=null
+    private var signed=false
+    private var screen=""
+    private var notice=false
+    private val navy=Color.rgb(12,44,63)
+    private val teal=Color.rgb(0,109,108)
+    private val muted=Color.rgb(72,98,113)
+    private val paper=Color.rgb(239,246,248)
+    private fun dp(n:Int)=(resources.displayMetrics.density*n).toInt()
+    private fun bg(tint:Int)=GradientDrawable().apply{setColor(tint);cornerRadius=dp(15).toFloat()}
+    private fun add(v:View,parent:LinearLayout=page,weight:Float=0f){
+        parent.addView(v,LinearLayout.LayoutParams(if(weight>0)0 else -1,-2,weight).apply {setMargins(dp(3),dp(4),dp(3),dp(4))})
+    }
+    private fun line()=LinearLayout(this).also{add(it)}
+    private fun label(s:String,size:Int=16,color:Int=navy,parent:LinearLayout=page,bold:Boolean=false)=TextView(this).apply{
+        text=s;textSize=size.toFloat();setTextColor(color);setPadding(dp(4),dp(3),dp(4),dp(3))
+        if(bold)setTypeface(typeface,1)
+        add(this,parent)
+    }
+    private fun button(s:String,parent:LinearLayout=page,primary:Boolean=false,click:()->Unit)=Button(this).apply{
+        text=s;isAllCaps=false;textSize=15f;minHeight=dp(49);minimumWidth=0
+        setPadding(dp(8),dp(9),dp(8),dp(9));background=bg(if(primary)teal else Color.WHITE)
+        setTextColor(if(primary)Color.WHITE else teal)
+        setOnClickListener{click()};add(this,parent,if(parent===page)0f else 1f)
+    }
+    private fun field(title:String,secret:Boolean=false)=EditText(this).apply{
+        hint=title;setSingleLine();textSize=16f;setTextColor(navy);setHintTextColor(muted);background=bg(Color.WHITE)
+        setPadding(dp(17),dp(16),dp(17),dp(16))
+        inputType=InputType.TYPE_CLASS_TEXT or if(secret)InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        add(this)
+    }
+    private fun card(title:String,details:String,parent:LinearLayout=page,action:(()->Unit)?=null){
+        val box=LinearLayout(this).apply{orientation=1;background=bg(Color.WHITE);setPadding(dp(12),dp(9),dp(12),dp(9))}
+        add(box,parent)
+        label(title,17,navy,box,true)
+        if(details.isNotBlank())label(details,14,muted,box)
+        if(action!=null)box.setOnClickListener{action()}
+    }
+    private fun start(title:String,sub:Boolean=false){
+        generation++;browser?.let{it.stopLoading();it.destroy()};browser=null
+        screen=title
+        page=LinearLayout(this).apply{orientation=1;setPadding(dp(13),dp(16),dp(13),dp(26))}
+        val root=ScrollView(this).apply{setBackgroundColor(paper);addView(page)}
+        setContentView(root)
+        label("NIRILI    /    VILLA MANAGEMENT",12,teal,bold=true)
+        if(sub)button("‹   Dashboard"){home()}
+        label(title,28,bold=true)
+    }
+    private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+    private fun error(e:Throwable)=if(e is ApiFailure)e.message.orEmpty() else "Connection interrupted. Refresh to check the latest status."
+    private fun <T> task(work:()->T,failed:(Throwable)->Unit={toast(error(it))},done:(T)->Unit){
+        val stamp=generation
+        io.execute{
+            val result=runCatching(work)
+            runOnUiThread{if(!isDestroyed && stamp==generation)result.fold(done,failed)}
         }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        createNotificationChannel()
-
-        webView = WebView(this)
-        setContentView(webView)
-
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            cookieManager.setAcceptThirdPartyCookies(webView, true)
+    }
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        api=StaffApi(applicationContext)
+        CookieManager.getInstance().setAcceptCookie(true)
+        val content=findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(content){v,i->
+            val b=i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(b.left,b.top,b.right,b.bottom);i
         }
-
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
-        webView.settings.databaseEnabled = true
-        webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
-        webView.settings.setSupportZoom(false)
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val target = request?.url?.toString().orEmpty()
-                if (target.isBlank() || !target.startsWith(BuildConfig.MANAGEMENT_URL)) return false
-
-                val preserved = preserveSessionTab(target)
-                if (preserved != target) {
-                    view?.loadUrl(preserved)
-                    return true
-                }
-                return false
+        onBackPressedDispatcher.addCallback(this,object:OnBackPressedCallback(true){
+            override fun handleOnBackPressed(){
+                val w=browser
+                if(w!=null && w.canGoBack())w.goBack()
+                else if(w!=null)resumeSession()
+                else if(signed && screen!="Dashboard")home()
+                else moveTaskToBack(true)
             }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                if (!url.isNullOrBlank() && url.startsWith(BuildConfig.MANAGEMENT_URL)) {
-                    when {
-                        isAuthenticatedUrl(url) -> {
-                            saveAuthenticatedState(url)
-                            // Once login succeeds, never let Android Back navigate
-                            // into the sign-in page that was behind the dashboard.
-                            view?.clearHistory()
-                            injectTabPersistence(view, url)
-                        }
-                        isLoginUrl(url) -> {
-                            // Reaching login means the user explicitly signed out
-                            // or the server session expired. Clear remembered portal
-                            // details but keep WebView cookies under server control.
-                            getSharedPreferences(PREFS, MODE_PRIVATE)
-                                .edit()
-                                .remove(KEY_PORTAL)
-                                .apply()
-                            view?.clearHistory()
-                        }
+        })
+        notice=intent.getBooleanExtra("notice",false)
+        resumeSession()
+    }
+    override fun onNewIntent(i:Intent){super.onNewIntent(i);if(i.getBooleanExtra("notice",false)){notice=true;resumeSession()}}
+    override fun onDestroy(){generation++;browser?.destroy();io.shutdown();super.onDestroy()}
+    private fun resumeSession(){
+        signed=false
+        if(api.route.isBlank()){login();return}
+        start("Checking session…")
+        task({api.call("auth/status").getBoolean("signedIn")},{label(error(it));button("Retry"){resumeSession()}}){
+            if(!it){api.forget();login();return@task}
+            signed=true
+            if(api.admin)push()
+            if(notice && api.admin){notice=false;open("Notifications")}else home()
+        }
+    }
+    private fun login(){
+        signed=false;start("Staff sign in")
+        label("Dhiffushi  ·  Maldives",15,muted)
+        val name=field("Username or email")
+        val pass=field("Password",true)
+        lateinit var submit:Button
+        submit=button("Sign in",primary=true){
+            val user=name.text.toString().trim();val pw=pass.text.toString()
+            if(user.isEmpty()||pw.isEmpty()){toast("Enter your username and password.");return@button}
+            submit.isEnabled=false;submit.text="Signing in…"
+            task({api.login(user,pw)},{submit.isEnabled=true;submit.text="Sign in";toast(error(it))}){pass.text.clear();resumeSession()}
+        }
+        label("Use your existing Nirili staff account. Access follows your assigned role.",14,muted)
+    }
+    private fun push(){
+        val mgr=getSystemService(NotificationManager::class.java)
+        mgr.createNotificationChannel(NotificationChannel(getString(R.string.default_notification_channel_id),"Staff alerts",NotificationManager.IMPORTANCE_HIGH))
+        val prefs=getSharedPreferences("staff3",0)
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            if(!prefs.getBoolean("asked",false)){prefs.edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),1)}
+            return
+        }
+        if(!mgr.areNotificationsEnabled())return
+        val session=api.route
+        FirebaseMessaging.getInstance().token.addOnSuccessListener(this){ token->
+            if(signed && api.route==session)io.execute{
+                if(api.route==session)runCatching{
+                    api.call("admin-push",json("nativeToken" to token))
+                    prefs.edit().putString("registered",token).apply()
+                }.onFailure{runOnUiThread{if(!isDestroyed)toast("Push registration failed. Open Notifications to retry.")}}
+            }
+        }.addOnFailureListener(this){toast("Firebase is unavailable. Retry from Notifications.")}
+    }
+    override fun onRequestPermissionsResult(code:Int,p:Array<out String>,r:IntArray){
+        super.onRequestPermissionsResult(code,p,r)
+        if(code==1 && r.firstOrNull()==0 && signed && api.admin)push()
+    }
+    private fun confirm(message:String,yes:()->Unit){
+        AlertDialog.Builder(this).setTitle("Confirm change").setMessage(message).setNegativeButton("Cancel",null).setPositiveButton("Confirm"){_,_->yes()}.show()
+    }
+    private fun logout()=confirm("Sign out of this device?"){
+        signed=false;start("Signing out…")
+        task({
+            val token=getSharedPreferences("staff3",0).getString("registered","").orEmpty()
+            if(token.isNotBlank())runCatching{api.call("admin-push",json("nativeToken" to token),"DELETE")}
+            api.call("auth/logout",JSONObject());api.forget()
+        },{label(error(it));button("Retry sign out"){logout()};button("Return"){resumeSession()}}){login()}
+    }
+    private fun JSONObject.s(key:String)=if(isNull(key))"" else optString(key)
+    private fun JSONObject.rows(key:String):List<JSONObject>{
+        val a=optJSONArray(key)?:return emptyList()
+        return (0 until a.length()).mapNotNull{a.optJSONObject(it)}
+    }
+    private fun JSONObject.summary(vararg keys:String)=keys.map{ s(it) }.filter{it.isNotBlank()}.joinToString("  ·  ")
+    private fun money(cents:Long)="%.2f".format(java.util.Locale.US,cents/100.0)
+    private fun home(){
+        start("Dashboard")
+        val bar=line()
+        button("Refresh",bar){resumeSession()}
+        button("Sign out",bar){logout()}
+        val route=Uri.parse(api.route).path
+        if(route!="/"){
+            val name=when(route){"/crew"->"Crew";"/buggy-driver"->"Pickups";"/transport"->"Connections";else->"Restaurant"}
+            button(name,primary=true){open(name)}
+            button("Open full workspace"){portal()}
+            return
+        }
+        task({api.call("dashboard")},{e->
+            if(e is ApiFailure && e.status==401){resumeSession();return@task}
+            if(e !is ApiFailure || e.status!=403)label(error(e))
+            modules(null)
+        }){d->
+            val stats=d.getJSONObject("stats");val rooms=d.getJSONObject("occupancy")
+            label(d.s("date")+"    /    Dhiffushi",14,muted)
+            card(rooms.s("occupied")+" of "+rooms.s("total")+" rooms occupied",rooms.s("available")+" available   ·   "+rooms.s("cleaning")+" cleaning   ·   "+rooms.s("maintenance")+" maintenance"){open("Rooms")}
+            card(stats.s("checkIns")+" arrivals    /    "+stats.s("checkOuts")+" departures",stats.s("inHouseGuests")+" in house   ·   "+stats.s("pendingBookings")+" pending"){open("Bookings")}
+            modules(d.optJSONObject("access"))
+            if(d.rows("recent").isNotEmpty())label("Recent bookings",19,bold=true)
+            d.rows("recent").forEach{card(it.s("guest"),it.summary("room","checkIn","checkOut","status"))}
+        }
+    }
+    private fun modules(a:JSONObject?){
+        val names=mutableListOf<String>()
+        if(a!=null || api.admin)names.addAll(listOf("Bookings","Rooms","Guests","Buggy"))
+        if(api.admin || a==null || a.optBoolean("excursions"))names.addAll(listOf("Excursions","Crew","Water sports","Partners"))
+        if(api.admin || a?.optBoolean("transfers")==true)names.add("Transfers")
+        if(api.admin || a?.optBoolean("pos")==true)names.add("Restaurant")
+        if(api.admin || a?.optBoolean("revenue")==true)names.add("Receipts")
+        if(api.admin)names.addAll(listOf("Agent bills","Guest report","Notifications","Connections"))
+        label("Staff tools",18,bold=true)
+        names.chunked(2).forEach{pair->val row=line();pair.forEach{name->button(name,row){open(name)}}}
+        button("Full management portal",primary=true){portal()}
+    }
+    private fun open(name:String){
+        start(name,true)
+        val buttons=line()
+        button("Refresh",buttons){open(name)}
+        button("Full workspace",buttons){portal(name)}
+        if(name=="Notifications"){
+            button("Enable or retry alerts"){push();startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))}
+        }
+        val path=when(name){
+            "Rooms","Guests","Bookings"->"stays"
+            "Excursions"->"excursion-bookings"
+            "Restaurant"->"pos"
+            "Water sports"->"water-sports"
+            "Partners"->"partners"
+            "Buggy"->"buggy-management"
+            "Crew"->"crew-trip-requests"
+            "Pickups"->"buggy-driver"
+            "Connections"->"transport/connections"
+            "Agent bills"->"agent-bills"
+            "Notifications"->"notifications"
+            else->"dashboard"
+        }
+        val loading=label("Refreshing…",14,muted)
+        task({api.call(path)},{e->loading.text=error(e);if(e is ApiFailure && e.status==401)resumeSession()}){d->
+            loading.visibility=View.GONE
+            val rev=d.optLong("revision",-1)
+            fun change(body:JSONObject,question:String)=confirm(question){
+                start("Saving…")
+                task({api.call(path,body.put("revision",rev))},{toast(error(it));open(name)}){toast("Saved");open(name)}
+            }
+            val entries=mutableListOf<Triple<String,String,(() -> Unit)?>>()
+            fun row(t:String,detail:String,action:(()->Unit)?=null){entries.add(Triple(t.ifBlank{"Details"},detail,action))}
+            when(name){
+                "Rooms"->d.rows("rooms").forEach{x->
+                    val no=x.s("number")
+                    row("Room "+no+"    "+x.s("status"),x.summary("type","note")+"\nManage room ›"){
+                        val opts=arrayOf("Available","Cleaning","Maintenance","Edit note")
+                        AlertDialog.Builder(this).setTitle("Room "+no).setItems(opts){_,i->
+                            if(i<3)change(json("action" to "roomstatus","room" to no,"status" to opts[i]),"Set room "+no+" to "+opts[i]+"?")
+                            else{
+                                val note=EditText(this).apply{setText(x.s("note"))}
+                                AlertDialog.Builder(this).setTitle("Housekeeping note").setView(note).setNegativeButton("Cancel",null).setPositiveButton("Review"){_,_->change(json("action" to "note","room" to no,"note" to note.text.toString()),"Save note for room "+no+"?")}.show()
+                            }
+                        }.show()
                     }
-                    cookieManager.flush()
                 }
-                dispatchNativePushStatus(notificationStatus(), currentPushToken())
-            }
-        }
-
-        webView.webChromeClient = WebChromeClient()
-        webView.addJavascriptInterface(NativeBridge(), "NiriliNative")
-
-        // Always start at the management dashboard when we know the last
-        // authenticated portal. The persisted tab id is preserved so the
-        // server can continue the same signed-in session.
-        webView.loadUrl(buildStartupUrl())
-
-        requestNotificationPermissionIfNeeded()
-        refreshFcmToken()
-    }
-
-    private fun saveAuthenticatedState(url: String) {
-        val uri = try { Uri.parse(url) } catch (_: Exception) { return }
-        val portal = uri.getQueryParameter("portal").orEmpty()
-            .takeIf { it in setOf("admin", "staff") }
-            ?: getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getString(KEY_PORTAL, "")
-                .orEmpty()
-
-        val editor = getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-        if (portal.isNotBlank()) editor.putString(KEY_PORTAL, portal)
-        editor.apply()
-    }
-
-    private fun buildStartupUrl(): String {
-        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val portal = prefs.getString(KEY_PORTAL, "").orEmpty()
-        val tab = prefs.getString(KEY_TAB_ID, "").orEmpty()
-
-        if (portal !in setOf("admin", "staff")) {
-            return BuildConfig.MANAGEMENT_URL
-        }
-
-        return try {
-            val builder = Uri.parse(BuildConfig.MANAGEMENT_URL)
-                .buildUpon()
-                .appendQueryParameter("portal", portal)
-
-            if (tab.matches(Regex("^[a-f0-9]{32}$"))) {
-                builder.appendQueryParameter("tab", tab)
-            }
-            builder.build().toString()
-        } catch (_: Exception) {
-            BuildConfig.MANAGEMENT_URL
-        }
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-
-        if (
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-
-        val manager = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            getString(R.string.default_notification_channel_id),
-            getString(R.string.default_notification_channel_name),
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = getString(R.string.default_notification_channel_description)
-            enableVibration(true)
-            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-        }
-
-        manager.createNotificationChannel(channel)
-    }
-
-    private fun refreshFcmToken() {
-        FirebaseMessaging.getInstance().token
-            .addOnSuccessListener { token ->
-                getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_FCM_TOKEN, token)
-                    .apply()
-
-                Log.i(TAG, "FCM token refreshed")
-                dispatchNativePushStatus(notificationStatus(), token)
-            }
-            .addOnFailureListener { error ->
-                Log.e(TAG, "Unable to obtain FCM token", error)
-                dispatchNativePushStatus("error", currentPushToken())
-            }
-    }
-
-    private fun forceRefreshFcmToken() {
-        FirebaseMessaging.getInstance().deleteToken()
-            .addOnCompleteListener {
-                getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .edit()
-                    .remove(KEY_FCM_TOKEN)
-                    .apply()
-                refreshFcmToken()
-            }
-    }
-
-    private fun currentPushToken(): String {
-        return getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getString(KEY_FCM_TOKEN, "")
-            .orEmpty()
-    }
-
-    private fun currentTabId(): String {
-        val current = if (::webView.isInitialized) webView.url.orEmpty() else ""
-        return try {
-            Uri.parse(current).getQueryParameter("tab").orEmpty()
-                .takeIf { it.matches(Regex("^[a-f0-9]{32}$")) }
-                ?: getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TAB_ID, "").orEmpty()
-        } catch (_: Exception) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TAB_ID, "").orEmpty()
-        }
-    }
-
-    private fun preserveSessionTab(value: String): String {
-        if (!value.startsWith(BuildConfig.MANAGEMENT_URL)) return value
-        return try {
-            val uri = Uri.parse(value)
-            val existing = uri.getQueryParameter("tab").orEmpty()
-            if (existing.matches(Regex("^[a-f0-9]{32}$"))) {
-                getSharedPreferences(PREFS, MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_TAB_ID, existing)
-                    .apply()
-                return value
-            }
-            val tab = currentTabId()
-            if (!tab.matches(Regex("^[a-f0-9]{32}$"))) return value
-            uri.buildUpon().appendQueryParameter("tab", tab).build().toString()
-        } catch (_: Exception) {
-            value
-        }
-    }
-
-    private fun injectTabPersistence(view: WebView?, pageUrl: String) {
-        if (view == null) return
-        val tab = try { Uri.parse(pageUrl).getQueryParameter("tab").orEmpty() } catch (_: Exception) { "" }
-        if (!tab.matches(Regex("^[a-f0-9]{32}$"))) return
-
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-            .edit()
-            .putString(KEY_TAB_ID, tab)
-            .apply()
-
-        val script = """
-            (function(){
-              const tab='$tab';
-              const sameOrigin=(u)=>{try{return new URL(u,location.href).origin===location.origin}catch(e){return false}};
-              const withTab=(u)=>{
-                try{
-                  const x=new URL(u,location.href);
-                  if(x.origin!==location.origin)return u;
-                  if(!x.searchParams.get('tab'))x.searchParams.set('tab',tab);
-                  return x.pathname+x.search+x.hash;
-                }catch(e){return u}
-              };
-              const ps=history.pushState.bind(history);
-              const rs=history.replaceState.bind(history);
-              history.pushState=(s,t,u)=>ps(s,t,u?withTab(u):u);
-              history.replaceState=(s,t,u)=>rs(s,t,u?withTab(u):u);
-              document.addEventListener('click',function(e){
-                const a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
-                if(!a)return;
-                const href=a.getAttribute('href');
-                if(!href||href.startsWith('#')||!sameOrigin(href))return;
-                a.setAttribute('href',withTab(href));
-              },true);
-            })();
-        """.trimIndent()
-        view.evaluateJavascript(script, null)
-    }
-
-    private fun isLoginUrl(value: String): Boolean {
-        return try {
-            val uri = Uri.parse(value)
-            val path = uri.path.orEmpty()
-            val portal = uri.getQueryParameter("portal").orEmpty()
-            path.contains("/login") || (path == "/" && portal.isBlank())
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun isAuthenticatedUrl(value: String): Boolean {
-        return try {
-            val uri = Uri.parse(value)
-            val path = uri.path.orEmpty()
-            val portal = uri.getQueryParameter("portal").orEmpty()
-            if (isLoginUrl(value)) return false
-            portal in setOf("admin", "staff") ||
-                path.startsWith("/home") ||
-                path.startsWith("/transport") ||
-                path.startsWith("/restaurant") ||
-                path.startsWith("/crew") ||
-                path.startsWith("/buggy-driver")
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun isAuthenticatedHome(value: String?): Boolean {
-        if (value.isNullOrBlank()) return false
-        return try {
-            val uri = Uri.parse(value)
-            uri.path.orEmpty() == "/" &&
-                uri.getQueryParameter("portal").orEmpty() in setOf("admin", "staff")
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun notificationStatus(): String {
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return "blocked"
-        }
-
-        val manager = getSystemService(NotificationManager::class.java)
-        return if (manager.areNotificationsEnabled()) "enabled" else "blocked"
-    }
-
-    private fun dispatchNativePushStatus(status: String, token: String) {
-        if (!::webView.isInitialized) return
-        val safeStatus = jsEscape(status)
-        val safeToken = jsEscape(token)
-        webView.post {
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('nirili:native-push-status',{detail:{status:'$safeStatus',token:'$safeToken'}}));",
-                null
-            )
-        }
-    }
-
-    private fun jsEscape(value: String): String {
-        return value
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-    }
-
-    private fun openNotificationSettings() {
-        val intent = Intent().apply {
-            action = Settings.ACTION_APP_NOTIFICATION_SETTINGS
-            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-            data = Uri.parse("package:$packageName")
-        }
-        startActivity(intent)
-    }
-
-    inner class NativeBridge {
-
-        @JavascriptInterface
-        fun getPushToken(): String = currentPushToken()
-
-        @JavascriptInterface
-        fun getNotificationStatus(): String = notificationStatus()
-
-        @JavascriptInterface
-        fun requestNotificationPermission() {
-            runOnUiThread {
-                if (
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    refreshFcmToken()
-                } else {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                "Bookings","Guests"->{
+                    if(name=="Bookings")d.rows("requests").filter{it.s("status").contains("pending",true)}.forEach{row("Request  ·  "+it.summary("guest","name"),it.summary("checkIn","checkOut","status"))}
+                    d.rows("stays").sortedByDescending{it.s("checkIn")}.forEach{x->
+                        val info=x.summary("checkIn","checkOut","status","meal")
+                        val title="Room "+x.s("room")+"  ·  "+x.s("guest")
+                        if(name=="Guests")row(title,info+"\n"+x.summary("whatsapp","email")+"\n"+x.rows("guests").joinToString(", "){it.s("name")})
+                        else if(x.s("status")=="In House")row(title,info+"\nCheck out ›"){change(json("action" to "checkout","id" to x.s("id")),"Check out "+title+"? This ends guest access and marks the room for cleaning.")}
+                        else row(title,info)
+                    }
+                }
+                "Excursions","Water sports"->d.rows("bookings").sortedByDescending{it.s("date")}.forEach{x->row(x.summary("name","activity","guest","guestName"),x.summary("date","time","room","hotel","status")+"\n"+x.summary("quantity","vessel","phone"))}
+                "Restaurant"->listOf("orders","guestOrders").forEach{kind->d.rows(kind).forEach{x->
+                    val title=x.summary("customer","guest","table","room","kitchen")
+                    val items=x.rows("items").joinToString("\n"){it.summary("qty","quantity","name","title")}+"\n"+x.summary("notes","paymentStatus")
+                    val next=nextStage(x.s("kitchen"))
+                    if(next==null)row(title,items) else row(title,items+"\nMark "+next+" ›"){
+                        change(json("action" to (if(kind=="orders")"kitchen" else "guestkitchen"),"id" to x.s("id"),"status" to next),"Move "+title+" to "+next+"?")
+                    }
+                }}
+                "Crew"->(d.rows("trips")+d.rows("requests")).forEach{x->row(x.summary("name","crewName","vessel","type"),x.summary("date","time","status","pax","reason"))}
+                "Pickups","Buggy"->(d.rows("pickups")+d.rows("dispatches")).forEach{x->row(x.summary("pickupTime","time","guest","name"),x.summary("location","destination","room","status","phone","notes"))}
+                "Connections"->d.rows("apps").forEach{x->row(x.s("name"),x.s("role"))}
+                "Transfers"->d.rows("transfers").forEach{x->row(x.summary("time","name"),x.s("pax")+" guests  ·  "+x.summary("vessel","status"))}
+                "Partners"->d.rows("partners").forEach{x->row(x.s("name"),x.summary("phone","email","pickup"))}
+                "Agent bills"->{
+                    val agents=d.rows("agents").associate{it.s("id") to it.s("name")}
+                    d.rows("bills").forEach{x->row(agents[x.s("agentId")].orEmpty()+"  ·  "+x.s("guest"),x.summary("checkIn","status")+"\nUSD "+money(x.optLong("balanceCents"))+" due of "+money(x.optLong("totalCents")))}
+                }
+                "Guest report"->d.rows("guestStays").forEach{x->row(x.summary("roomNumber","guestName"),x.summary("country","roomType","checkIn","checkOut","status"))}
+                "Receipts"->d.optJSONObject("revenue")?.rows("days")?.reversed()?.forEach{x->row(x.s("date"),"USD "+money(x.optLong("usdCents"))+"    /    MVR "+money(x.optLong("mvrCents")))}
+                "Notifications"->{
+                    button("Mark all as read"){confirm("Mark all notifications as read?"){
+                        task({api.call(path,JSONObject(),"PATCH")}){open(name)}
+                    }}
+                    d.rows("notifications").forEach{x->row(x.s("title"),x.summary("detail","createdAt"))}
                 }
             }
+            val search=field("Search "+name.lowercase())
+            val results=LinearLayout(this).apply{orientation=1};add(results)
+            fun render(){
+                val hits=entries.filter{(it.first+" "+it.second).contains(search.text.toString().trim(),true)}
+                results.removeAllViews()
+                label(if(hits.isEmpty())"No records found" else hits.size.toString()+" records",14,muted,results)
+                var index=0
+                fun more(){
+                    hits.drop(index).take(40).forEach{card(it.first,it.second,results,it.third)}
+                    index+=40
+                    if(index<hits.size){
+                        val next=Button(this).apply{text="Show more";setOnClickListener{results.removeView(this);more()}}
+                        add(next,results)
+                    }
+                }
+                more()
+            }
+            search.doAfterTextChanged{render()}
+            render()
         }
-
-        @JavascriptInterface
-        fun refreshPushToken() {
-            runOnUiThread {
-                forceRefreshFcmToken()
+    }
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun portal(name:String=""){
+        start("Workspace")
+        val layout=LinearLayout(this).apply{orientation=1}
+        setContentView(layout)
+        button("‹   Return to app",layout){resumeSession()}.layoutParams=LinearLayout.LayoutParams(-1,-2)
+        val w=WebView(this);browser=w
+        layout.addView(w,LinearLayout.LayoutParams(-1,0,1f))
+        w.settings.javaScriptEnabled=true
+        w.settings.domStorageEnabled=true
+        w.webChromeClient=WebChromeClient()
+        w.webViewClient=object:WebViewClient(){
+            var first=true
+            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
+                if(trusted(request.url))return false
+                if(request.isForMainFrame && request.hasGesture() && request.url.scheme in listOf("https","tel","mailto")){
+                    runCatching{startActivity(Intent(Intent.ACTION_VIEW,request.url))}
+                }
+                return true
+            }
+            override fun onPageFinished(view:WebView,url:String){
+                if(!trusted(Uri.parse(url)))return
+                CookieManager.getInstance().flush()
+                if(!first)return
+                first=false
+                val target=when(name){
+                    "Excursions","Restaurant","Transfers","Water sports"->"Nirili "+name.replace("sports","Sports")
+                    "Buggy"->"Nirili Ride"
+                    "Agent bills"->"Bills"
+                    "Guest report"->"Guest Details Report"
+                    "Receipts"->"Reports"
+                    "Connections"->"Connected Apps"
+                    else->name
+                }
+                if(target.isNotEmpty())view.evaluateJavascript("""
+                  (function(){let n=0;const t=setInterval(()=>{
+                    const b=Array.from(document.querySelectorAll('.admin aside nav button')).find(x=>x.innerText.trim()===${JSONObject.quote(target)});
+                    if(b){clearInterval(t);b.click()}else if(++n>15)clearInterval(t)
+                  },250)})();
+                """.trimIndent(),null)
             }
         }
-
-        @JavascriptInterface
-        fun openNotificationSettings() {
-            runOnUiThread {
-                this@MainActivity.openNotificationSettings()
-            }
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (::webView.isInitialized) {
-            dispatchNativePushStatus(notificationStatus(), currentPushToken())
-        }
-    }
-
-    override fun onPause() {
-        CookieManager.getInstance().flush()
-        super.onPause()
-    }
-
-    override fun onStop() {
-        CookieManager.getInstance().flush()
-        super.onStop()
-    }
-
-    override fun onBackPressed() {
-        if (!::webView.isInitialized) {
-            super.onBackPressed()
-            return
-        }
-
-        val current = webView.url
-        if (isAuthenticatedHome(current)) {
-            // On the logged-in dashboard, Back exits/minimizes the app.
-            // The authenticated session remains saved.
-            moveTaskToBack(true)
-            return
-        }
-
-        if (webView.canGoBack()) {
-            val history = webView.copyBackForwardList()
-            val previousIndex = history.currentIndex - 1
-            val previousUrl =
-                if (previousIndex >= 0) history.getItemAtIndex(previousIndex)?.url else null
-
-            if (!previousUrl.isNullOrBlank() && isLoginUrl(previousUrl) && isAuthenticatedUrl(current.orEmpty())) {
-                moveTaskToBack(true)
-            } else {
-                webView.goBack()
-            }
-            return
-        }
-
-        moveTaskToBack(true)
-    }
-
-    companion object {
-        private const val TAG = "NiriliPush"
-        private const val PREFS = "nirili_push"
-        private const val KEY_FCM_TOKEN = "fcm_token"
-        private const val KEY_TAB_ID = "tab_id"
-        private const val KEY_PORTAL = "portal"
+        w.loadUrl(base+api.route)
     }
 }
