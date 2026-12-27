@@ -1,9 +1,9 @@
-name: Build Nirili Android APK
+name: Verify Android management release
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [android/management-v3]
     paths:
       - "mobile/android/**"
       - ".github/workflows/android-apk.yml"
@@ -12,7 +12,7 @@ jobs:
   android-debug:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -49,35 +49,15 @@ jobs:
           echo "NIRILI_ANDROID_APPLICATION_ID=$APP_ID" >> "$GITHUB_ENV"
           echo "Firebase package: $APP_ID"
 
-      - name: Build debug APK
+      - name: Build and test release
         working-directory: mobile/android
-        run: gradle --no-daemon :app:assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v6
+        run: |
+          gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release-unsigned.apk out/
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" out/
+      - uses: actions/upload-artifact@v6
         with:
-          name: Nirili-Villa-Management-debug
-          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          name: management-unsigned
+          path: mobile/android/out/
           if-no-files-found: error
-
-      - name: Publish official management test APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk Nirili-Villa-Management.apk
-          TAG="nirili-management-${GITHUB_RUN_ID}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Nirili-Villa-Management.apk --clobber
-          else
-            gh release create "$TAG" Nirili-Villa-Management.apk --title "Nirili Villa Management Android" --notes "Debug-signed Android staff and admin app using the existing management website. Device verification required." --prerelease
-          fi
-
-      - name: Record latest Android build run
-        run: |
-          mkdir -p .build-meta
-          printf '%s' "$GITHUB_RUN_ID" > .build-meta/latest-android-run-id.txt
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .build-meta/latest-android-run-id.txt
-          git commit -m "Record latest Android build run [skip ci]" || exit 0
-          git push
