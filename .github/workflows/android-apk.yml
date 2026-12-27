@@ -54,6 +54,7 @@ jobs:
         run: |
           gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
           mkdir -p out
+          cp -r app/build/test-results/testReleaseUnitTest out/test-results
           cp app/build/outputs/apk/release/app-release-unsigned.apk out/
           cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" out/
       - uses: actions/upload-artifact@v6

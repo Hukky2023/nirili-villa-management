@@ -104,6 +104,10 @@ class MainActivity: AppCompatActivity() {
         resumeSession()
     }
     override fun onNewIntent(i:Intent){super.onNewIntent(i);if(i.getBooleanExtra("notice",false)){notice=true;resumeSession()}}
+    override fun onResume(){
+        super.onResume()
+        if(signed && api.admin && screen=="Notifications")push()
+    }
     override fun onDestroy(){generation++;browser?.destroy();io.shutdown();super.onDestroy()}
     private fun resumeSession(){
         signed=false
@@ -156,7 +160,7 @@ class MainActivity: AppCompatActivity() {
     private fun confirm(message:String,yes:()->Unit){
         AlertDialog.Builder(this).setTitle("Confirm change").setMessage(message).setNegativeButton("Cancel",null).setPositiveButton("Confirm"){_,_->yes()}.show()
     }
-    private fun logout()=confirm("Sign out of this device?"){
+    private fun logout():Unit=confirm("Sign out of this device?"){
         signed=false;start("Signing out…")
         task({
             val token=getSharedPreferences("staff3",0).getString("registered","").orEmpty()
@@ -178,7 +182,7 @@ class MainActivity: AppCompatActivity() {
         button("Sign out",bar){logout()}
         val route=Uri.parse(api.route).path
         if(route!="/"){
-            val name=when(route){"/crew"->"Crew";"/buggy-driver"->"Pickups";"/transport"->"Connections";else->"Restaurant"}
+            val name=when(route){"/crew"->"Crew";"/buggy-driver"->"Pickups";"/transport"->"Manifest";else->"Restaurant"}
             button(name,primary=true){open(name)}
             button("Open full workspace"){portal()}
             return
@@ -204,7 +208,7 @@ class MainActivity: AppCompatActivity() {
         if(api.admin || a?.optBoolean("transfers")==true)names.add("Transfers")
         if(api.admin || a?.optBoolean("pos")==true)names.add("Restaurant")
         if(api.admin || a?.optBoolean("revenue")==true)names.add("Receipts")
-        if(api.admin)names.addAll(listOf("Agent bills","Guest report","Notifications","Connections"))
+        if(api.admin)names.addAll(listOf("Agent bills","Guest report","Notifications","Connections","Users","Channels","Settings","Pickups","Manifest"))
         label("Staff tools",18,bold=true)
         names.chunked(2).forEach{pair->val row=line();pair.forEach{name->button(name,row){open(name)}}}
         button("Full management portal",primary=true){portal()}
@@ -227,6 +231,10 @@ class MainActivity: AppCompatActivity() {
             "Crew"->"crew-trip-requests"
             "Pickups"->"buggy-driver"
             "Connections"->"transport/connections"
+            "Users"->"staff-access"
+            "Settings"->"property-catalog"
+            "Channels"->"channels/booking-com"
+            "Manifest"->"transport"
             "Agent bills"->"agent-bills"
             "Notifications"->"notifications"
             else->"dashboard"
@@ -237,7 +245,7 @@ class MainActivity: AppCompatActivity() {
             val rev=d.optLong("revision",-1)
             fun change(body:JSONObject,question:String)=confirm(question){
                 start("Saving…")
-                task({api.call(path,body.put("revision",rev))},{toast(error(it));open(name)}){toast("Saved");open(name)}
+                task({api.call(path,body.put("revision",rev),if(name=="Pickups" || name=="Excursions")"PATCH" else "POST")},{toast(error(it));open(name)}){toast("Saved");open(name)}
             }
             val entries=mutableListOf<Triple<String,String,(() -> Unit)?>>()
             fun row(t:String,detail:String,action:(()->Unit)?=null){entries.add(Triple(t.ifBlank{"Details"},detail,action))}
@@ -265,17 +273,42 @@ class MainActivity: AppCompatActivity() {
                         else row(title,info)
                     }
                 }
-                "Excursions","Water sports"->d.rows("bookings").sortedByDescending{it.s("date")}.forEach{x->row(x.summary("name","activity","guest","guestName"),x.summary("date","time","room","hotel","status")+"\n"+x.summary("quantity","vessel","phone"))}
+                "Excursions","Water sports"->d.rows("bookings").sortedByDescending{it.s("date")}.forEach{x->
+                    val title=x.summary("excursion","name","activity","guest","guestName")
+                    val details=x.summary("date","time","room","hotel","status","tripStatus")+"\n"+x.summary("quantity","guests","vessel","phone","paymentStatus")
+                    if(name=="Excursions" && d.optBoolean("canReassign") && x.s("guestType")=="Walk-in" && !x.optBoolean("guestNotified")){
+                        row(title,details+"\nRecord WhatsApp notification ›"){
+                            change(json("action" to "mark-whatsapp-notified","id" to x.s("id"),"packageGroupId" to x.s("packageGroupId"),"notified" to true),"Confirm you already informed "+x.s("guest")+" on WhatsApp about this booking and linked package trips. This does not send a message.")
+                        }
+                    }else row(title,details+if(x.optBoolean("guestNotified"))"\nGuest informed" else "")
+                }
                 "Restaurant"->listOf("orders","guestOrders").forEach{kind->d.rows(kind).forEach{x->
                     val title=x.summary("customer","guest","table","room","kitchen")
-                    val items=x.rows("items").joinToString("\n"){it.summary("qty","quantity","name","title")}+"\n"+x.summary("notes","paymentStatus")
+                    val items=x.summary("quantity","name")+x.rows("items").joinToString("\n"){it.summary("qty","quantity","name","title")}+"\n"+x.summary("notes","paymentStatus")
                     val next=nextStage(x.s("kitchen"))
                     if(next==null)row(title,items) else row(title,items+"\nMark "+next+" ›"){
                         change(json("action" to (if(kind=="orders")"kitchen" else "guestkitchen"),"id" to x.s("id"),"status" to next),"Move "+title+" to "+next+"?")
                     }
                 }}
                 "Crew"->(d.rows("trips")+d.rows("requests")).forEach{x->row(x.summary("name","crewName","vessel","type"),x.summary("date","time","status","pax","reason"))}
-                "Pickups","Buggy"->(d.rows("pickups")+d.rows("dispatches")).forEach{x->row(x.summary("pickupTime","time","guest","name"),x.summary("location","destination","room","status","phone","notes"))}
+                "Pickups","Buggy"->(d.rows("pickups")+d.rows("dispatches")).forEach{x->
+                    val title=x.summary("pickupTime","time","guest","name")
+                    val detail=x.summary("location","destination","room","status","phone","notes")
+                    val action=nextPickup(x.s("status"))
+                    if(name=="Pickups" && action!=null)row(title,detail+"\n"+action.replace('-',' ')+" ›"){
+                        change(json("id" to x.s("id"),"action" to action),"Update "+title+" to "+action.replace('-',' ')+"? This may notify the guest.")
+                    }else row(title,detail)
+                }
+                "Users"->d.rows("users").filter{it.s("role")!="guest"}.forEach{x->row(x.summary("name","role"),x.summary("username","email")+"\n"+if(x.s("active") in listOf("true","1"))"Active" else "Inactive")}
+                "Settings"->listOf("packages","services","promotions","ratePeriods").forEach{k->d.rows(k).forEach{x->row(x.summary("name","title","label").ifBlank{k},x.summary("description","validFrom","validTo","status"))}}
+                "Channels"->{
+                    d.optJSONObject("connection")?.let{row("Booking.com",it.summary("mode","status"))}
+                    d.rows("recentReservations").forEach{x->row(x.summary("guest_name","booking_reference"),x.summary("check_in","check_out","status"))}
+                    d.rows("recentEvents").forEach{x->row(x.summary("event_type","status"),x.summary("direction","created_at"))}
+                }
+                "Manifest"->d.rows("bookings").forEach{x->x.rows("journeys").forEach{j->
+                    row(j.summary("date","depart","from","to"),x.summary("name","phone","status")+"\n"+j.s("boat")+"  ·  Seats "+j.s("seats"))
+                }}
                 "Connections"->d.rows("apps").forEach{x->row(x.s("name"),x.s("role"))}
                 "Transfers"->d.rows("transfers").forEach{x->row(x.summary("time","name"),x.s("pax")+" guests  ·  "+x.summary("vessel","status"))}
                 "Partners"->d.rows("partners").forEach{x->row(x.s("name"),x.summary("phone","email","pickup"))}

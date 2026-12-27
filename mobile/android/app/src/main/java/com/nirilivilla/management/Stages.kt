@@ -5,3 +5,10 @@ fun nextStage(stage:String):String?=when(stage){
     "Ready"->"Served"
     else->null
 }
+fun nextPickup(status:String):String?=when(status){
+    "Assigned"->"on-the-way"
+    "Driver on the way","Pending pickup"->"arrived"
+    "Arrived"->"boarded"
+    "On trip"->"complete"
+    else->null
+}
